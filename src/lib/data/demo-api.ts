@@ -66,6 +66,9 @@ import {
   type UniformEntry,
   type UniformEntryInput,
   type UniformEntryUpdate,
+  type UniformLineItem,
+  type UniformMaterial,
+  type UniformMaterialInput,
   type Warning,
   type WarningVM,
   type MenuPermissionMap,
@@ -87,6 +90,7 @@ import {
   type DemoAttendanceShareLink,
   type DemoMedicine,
   type DemoMedicineRecord,
+  type DemoUniformMaterial,
 } from './demo-store';
 import {
   absentDeductionOf,
@@ -531,6 +535,44 @@ const assertTradeFitsEmployee = (
       `The selected trade belongs to ${branchName} — pick a trade of this employee's branch (or the shared All-Branches book)`,
     );
   }
+};
+
+// ---- uniform registry helpers (module scope — used by the uniform RPC
+//      mirrors below) ------------------------------------------------------------
+
+/** configured uniform/material renewal duration (months) — heals to 6 */
+const uniformRenewalMonths = (): number => {
+  const m = db.siteSettings.uniform_renewal_months;
+  return Number.isFinite(m) && m >= 1 && m <= 60 ? m : 6;
+};
+
+/** validate issued lines against the stock and return them with their
+ *  material rows resolved (nothing is deducted when any line is invalid) */
+const validateUniformLines = (lines: UniformLineItem[]): { mat: DemoUniformMaterial; qty: number }[] =>
+  lines.map((l) => {
+    const mat = db.uniformMaterials.find((m) => m.id === l.material_id);
+    if (!mat || !mat.is_active) {
+      throw new Error(`Material "${l.material_name || l.material_id}" not found or inactive`);
+    }
+    const qty = Math.floor(Number(l.qty));
+    if (!Number.isFinite(qty) || qty < 1) {
+      throw new Error(`Enter how many ${mat.name} are issued`);
+    }
+    if (qty > mat.quantity_available) {
+      throw new Error(`Only ${mat.quantity_available} × ${mat.name} left in stock`);
+    }
+    return { mat, qty };
+  });
+
+/** restore issued lines back to the stock (entry deleted / re-edited) */
+const restoreUniformLines = (lines: UniformLineItem[]): void => {
+  lines.forEach((l) => {
+    const mat = db.uniformMaterials.find((m) => m.id === l.material_id);
+    if (mat) {
+      mat.quantity_available += Math.max(0, Math.floor(Number(l.qty) || 0));
+      mat.updated_at = nowISO();
+    }
+  });
 };
 
 export const demoApi = {
@@ -1962,6 +2004,7 @@ export const demoApi = {
   },
 
   // ---- uniform registry ---------------------------------------------------------------------
+
   async listUniformEntries(): Promise<UniformEntry[]> {
     return db.uniforms
       .filter((u) => !u.is_deleted && !u.is_hidden)
@@ -1978,6 +2021,10 @@ export const demoApi = {
     const e = db.employees.find((x) => x.id === input.employee_id);
     if (!e) throw new Error('Employee not found');
 
+    // validate every issued line BEFORE touching the stock
+    const lines = input.line_items ?? [];
+    const resolved = validateUniformLines(lines);
+
     const uniformId = db.counters.uniform_id + 1;
     let token = db.counters.token_number + 1;
     if (input.token_number && input.token_number > 0) token = input.token_number;
@@ -1990,14 +2037,25 @@ export const demoApi = {
       id: uid(), uniform_id: uniformId, token_number: token,
       employee_id: e.id, employee_name: e.full_name,
       document_type: input.document_type, document_number: input.document_number,
-      items: input.items, site_name: input.site_name, team_leader_name: input.team_leader_name,
+      items: lines.length > 0
+        ? Object.fromEntries(lines.map((l) => [l.material_name, true]))
+        : input.items,
+      line_items: lines,
+      site_name: input.site_name, team_leader_name: input.team_leader_name,
       is_renewal: input.is_renewal, previous_token_id: input.previous_token_id,
       is_deleted: false, is_hidden: false,
       created_at: created.toISOString(),
-      renewal_date: new Date(created.getTime() + 182.5 * 86400000).toISOString(),
+      renewal_date: new Date(
+        created.getTime() + uniformRenewalMonths() * 30.4 * 86400000,
+      ).toISOString(),
     };
     db.uniforms.push(entry);
-    saveAndEmit(['uniform_registry']);
+    // decrement the stock per line
+    resolved.forEach(({ mat, qty }) => {
+      mat.quantity_available -= qty;
+      mat.updated_at = nowISO();
+    });
+    saveAndEmit(['uniform_registry', 'uniform_material']);
     return entry;
   },
 
@@ -2006,25 +2064,91 @@ export const demoApi = {
     if (!u || u.is_deleted || u.is_hidden) throw new Error('Entry not found');
     const created = new Date(input.created_at);
     if (Number.isNaN(created.getTime())) throw new Error('Invalid created date');
+
+    const lines = input.line_items ?? [];
+    // re-balance: give the old lines back, then validate + deduct the new ones
+    restoreUniformLines(u.line_items ?? []);
+    const resolved = validateUniformLines(lines);
+
     Object.assign(u, {
       token_number: input.token_number,
       document_type: input.document_type,
       document_number: input.document_number,
-      items: input.items,
+      items: lines.length > 0
+        ? Object.fromEntries(lines.map((l) => [l.material_name, true]))
+        : input.items,
+      line_items: lines,
       site_name: input.site_name,
       team_leader_name: input.team_leader_name,
       created_at: created.toISOString(),
-      renewal_date: new Date(created.getTime() + 182.5 * 86400000).toISOString(),
+      renewal_date: new Date(
+        created.getTime() + uniformRenewalMonths() * 30.4 * 86400000,
+      ).toISOString(),
     });
-    saveAndEmit(['uniform_registry']);
+    resolved.forEach(({ mat, qty }) => {
+      mat.quantity_available -= qty;
+      mat.updated_at = nowISO();
+    });
+    saveAndEmit(['uniform_registry', 'uniform_material']);
     return u;
   },
 
   async deleteUniformEntry(id: string): Promise<void> {
     const u = db.uniforms.find((x) => x.id === id);
     if (!u) return;
+    // the issue is annulled → the units go back to the stock
+    restoreUniformLines(u.line_items ?? []);
     u.is_deleted = true;
-    saveAndEmit(['uniform_registry']);
+    saveAndEmit(['uniform_registry', 'uniform_material']);
+  },
+
+  // ---- uniform material catalog (mirrors the 20261127b RPCs) ------------------
+
+  /** Materials list — every entry (active + deactivated), alphabetical. */
+  async listUniformMaterials(): Promise<UniformMaterial[]> {
+    return [...db.uniformMaterials].sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  /** Add / edit a material (name, size-required flag, quantity available). */
+  async saveUniformMaterial(input: UniformMaterialInput): Promise<UniformMaterial> {
+    const name = input.name.trim();
+    if (!name) throw new Error('Material name is required');
+    const qty = Math.round(input.quantity_available);
+    if (!Number.isFinite(qty) || qty < 0) {
+      throw new Error('Quantity available must be 0 or more');
+    }
+    const dup = db.uniformMaterials.find(
+      (m) => m.id !== input.id && m.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (dup) throw new Error(`"${dup.name}" already exists in the materials list`);
+
+    if (input.id) {
+      const mat = db.uniformMaterials.find((m) => m.id === input.id);
+      if (!mat) throw new Error('Material not found');
+      mat.name = name;
+      mat.needs_size = input.needs_size ?? mat.needs_size;
+      mat.quantity_available = qty;
+      mat.is_active = input.is_active ?? mat.is_active;
+      mat.updated_at = nowISO();
+      saveAndEmit(['uniform_material']);
+      return { ...mat };
+    }
+    const mat: DemoUniformMaterial = {
+      id: uid(), name,
+      needs_size: input.needs_size ?? false,
+      quantity_available: qty,
+      is_active: input.is_active ?? true,
+      created_at: nowISO(), updated_at: nowISO(),
+    };
+    db.uniformMaterials.push(mat);
+    saveAndEmit(['uniform_material']);
+    return { ...mat };
+  },
+
+  async deleteUniformMaterial(id: string): Promise<void> {
+    if (!db.uniformMaterials.some((m) => m.id === id)) throw new Error('Material not found');
+    db.uniformMaterials = db.uniformMaterials.filter((m) => m.id !== id);
+    saveAndEmit(['uniform_material']);
   },
 
   // ---- medicine registry (mirrors the 20261126 RPCs) -------------------------
@@ -2288,6 +2412,7 @@ export const demoApi = {
       ai_base_url: db.siteSettings.ai_base_url,
       ai_model: db.siteSettings.ai_model,
       ai_api_key_masked: maskApiKey(db.siteSettings.ai_api_key),
+      uniform_renewal_months: db.siteSettings.uniform_renewal_months ?? 6,
       updated_at: db.siteSettings.updated_at,
       updated_by_name: db.siteSettings.updated_by_name,
     };
@@ -2366,6 +2491,14 @@ export const demoApi = {
         throw new Error('Save an API key before enabling the AI assistant');
       }
       next.ai_enabled = input.ai_enabled;
+    }
+    // uniform / material renewal duration (months, 1–60)
+    if (input.uniform_renewal_months !== undefined) {
+      const months = Math.round(input.uniform_renewal_months);
+      if (!Number.isFinite(months) || months < 1 || months > 60) {
+        throw new Error('Uniform renewal duration must be between 1 and 60 months');
+      }
+      next.uniform_renewal_months = months;
     }
 
     db.siteSettings = {

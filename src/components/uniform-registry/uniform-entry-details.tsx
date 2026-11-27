@@ -20,7 +20,6 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -31,7 +30,11 @@ import { dataApi } from '@/lib/data';
 import { daysUntil, fmtDate, initials } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useRealtimeVersion } from '@/store/realtime';
-import { UNIFORM_ITEMS, type EmployeeVM, type UniformEntry } from '@/lib/types';
+import { useSettingsStore } from '@/store/settings-store';
+import { UNIFORM_ITEMS, type EmployeeVM, type UniformEntry, type UniformMaterial } from '@/lib/types';
+import {
+  UniformLinesBadges, UniformMaterialPicker, draftsToLineItems, lineItemsToDrafts, type MaterialDraft,
+} from './uniform-material-picker';
 
 // ---------------------------------------------------------------------------
 // Shared helpers (also used by uniform-registry-page.tsx)
@@ -48,13 +51,15 @@ export const errMessage = (err: unknown): string =>
 export const buildItemsRecord = (items: Record<string, boolean>): Record<string, boolean> =>
   Object.fromEntries(UNIFORM_ITEMS.map((i) => [i.key, items[i.key] === true]));
 
-/** "Expiry" live-preview helper: created date + 6 months, formatted 'd MMM yyyy'. */
-export const formatExpiryPreview = (createdYMD: string): string | null => {
+/** "Expiry" live-preview helper: created date + renewal months (default 6),
+ *  formatted 'd MMM yyyy'. The duration is super-admin configurable on the
+ *  Settings page (uniform_renewal_months). */
+export const formatExpiryPreview = (createdYMD: string, months = 6): string | null => {
   if (!createdYMD) return null;
   const d = new Date(createdYMD);
   if (Number.isNaN(d.getTime())) return null;
   const expiry = new Date(d);
-  expiry.setMonth(expiry.getMonth() + 6);
+  expiry.setMonth(expiry.getMonth() + months);
   if (Number.isNaN(expiry.getTime())) return null;
   return format(expiry, 'd MMM yyyy');
 };
@@ -149,7 +154,8 @@ interface AddFormState {
   created_at: string;
   site_name: string;
   team_leader_name: string;
-  items: Record<string, boolean>;
+  /** issued material lines (catalog-driven: material + qty + size) */
+  drafts: MaterialDraft[];
 }
 
 interface EditDraft {
@@ -159,7 +165,8 @@ interface EditDraft {
   site_name: string;
   team_leader_name: string;
   created_at: string;
-  items: Record<string, boolean>;
+  /** issued material lines (catalog-driven: material + qty + size) */
+  drafts: MaterialDraft[];
 }
 
 export interface UniformEntryDetailsProps {
@@ -197,9 +204,13 @@ export function UniformEntryDetails({
   renewEntryId = null,
   onRenewEntry,
 }: UniformEntryDetailsProps) {
-  const version = useRealtimeVersion(['uniform_registry', 'employee', 'site']);
+  const version = useRealtimeVersion(['uniform_registry', 'uniform_material', 'employee', 'site']);
+  // renewal duration (months) — super-admin configurable on the Settings page
+  const renewalMonths = useSettingsStore((s) => s.settings.uniform_renewal_months) || 6;
 
   const [entries, setEntries] = useState<UniformEntry[] | null>(null);
+  // the material catalog every issuing form picks from
+  const [materials, setMaterials] = useState<UniformMaterial[] | null>(null);
   const [formOpen, setFormOpen] = useState<boolean>(autoOpenAdd);
   const [submitting, setSubmitting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -212,7 +223,7 @@ export function UniformEntryDetails({
     created_at: todayYMD(),
     site_name: '',
     team_leader_name: '',
-    items: {},
+    drafts: [],
   });
 
   const [addForm, setAddForm] = useState<AddFormState>(initAddForm);
@@ -225,9 +236,21 @@ export function UniformEntryDetails({
   // ---- data loading ---------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
-    dataApi.listEmployeeUniforms(employee.id)
-      .then((rows) => { if (!cancelled) setEntries(rows); })
-      .catch(() => { if (!cancelled) setEntries([]); });
+    Promise.all([
+      dataApi.listEmployeeUniforms(employee.id),
+      dataApi.listUniformMaterials(),
+    ])
+      .then(([rows, mats]) => {
+        if (cancelled) return;
+        setEntries(rows);
+        setMaterials(mats);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEntries([]);
+          setMaterials([]);
+        }
+      });
     return () => { cancelled = true; };
   }, [employee.id, version]);
 
@@ -259,25 +282,38 @@ export function UniformEntryDetails({
 
   const activeKey = tab && groups.some((g) => g.key === tab) ? tab : groups[0]?.key ?? '';
   const activeGroup = groups.find((g) => g.key === activeKey) ?? null;
-  const addExpiryPreview = formatExpiryPreview(addForm.created_at);
-  const editExpiryPreview = draft ? formatExpiryPreview(draft.created_at) : null;
+  const addExpiryPreview = formatExpiryPreview(addForm.created_at, renewalMonths);
+  const editExpiryPreview = draft ? formatExpiryPreview(draft.created_at, renewalMonths) : null;
 
   // ---- mutations ---------------------------------------------------------------
   const patchAdd = (patch: Partial<AddFormState>) => setAddForm((prev) => ({ ...prev, ...patch }));
-  const patchAddItem = (key: string, value: boolean) =>
-    setAddForm((prev) => ({ ...prev, items: { ...prev.items, [key]: value } }));
   const patchDraft = (patch: Partial<EditDraft>) =>
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
-  const patchDraftItem = (key: string, value: boolean) =>
-    setDraft((prev) => (prev ? { ...prev, items: { ...prev.items, [key]: value } } : prev));
+
+  /** shared line validation: at least one line, and a SIZE on every
+   *  size-required material (shoes / uniforms) */
+  const validateDrafts = (drafts: MaterialDraft[]): string | null => {
+    if (draftsToLineItems(drafts).length === 0) {
+      return 'Select at least one item given';
+    }
+    const matById = new Map((materials ?? []).map((m) => [m.id, m] as const));
+    for (const d of drafts) {
+      if (matById.get(d.material_id)?.needs_size && !d.size.trim()) {
+        return `Enter the size issued for ${d.material_name} (e.g. 42 / L)`;
+      }
+    }
+    return null;
+  };
 
   const submitAdd = async () => {
     if (!addForm.document_number.trim()) {
       toast.error('Document number is required');
       return;
     }
-    if (!UNIFORM_ITEMS.some((i) => addForm.items[i.key] === true)) {
-      toast.error('Select at least one item given');
+    const lines = draftsToLineItems(addForm.drafts);
+    const lineError = validateDrafts(addForm.drafts);
+    if (lineError) {
+      toast.error(lineError);
       return;
     }
     if (!addForm.created_at) {
@@ -290,7 +326,8 @@ export function UniformEntryDetails({
         employee_id: employee.id,
         document_type: addForm.document_type,
         document_number: addForm.document_number.trim(),
-        items: buildItemsRecord(addForm.items),
+        items: Object.fromEntries(lines.map((l) => [l.material_name, true])),
+        line_items: lines,
         site_name: addForm.site_name.trim() || null,
         team_leader_name: addForm.team_leader_name.trim() || null,
         created_at: new Date(addForm.created_at).toISOString(),
@@ -316,7 +353,7 @@ export function UniformEntryDetails({
       site_name: e.site_name ?? '',
       team_leader_name: e.team_leader_name ?? '',
       created_at: isoToYMD(e.created_at),
-      items: { ...e.items },
+      drafts: lineItemsToDrafts(e.line_items),
     });
   };
 
@@ -336,8 +373,10 @@ export function UniformEntryDetails({
       toast.error('Document number is required');
       return;
     }
-    if (!UNIFORM_ITEMS.some((i) => draft.items[i.key] === true)) {
-      toast.error('Select at least one item given');
+    const lines = draftsToLineItems(draft.drafts);
+    const lineError = validateDrafts(draft.drafts);
+    if (lineError) {
+      toast.error(lineError);
       return;
     }
     if (!draft.created_at) {
@@ -350,7 +389,8 @@ export function UniformEntryDetails({
         token_number: token,
         document_type: draft.document_type,
         document_number: draft.document_number.trim(),
-        items: buildItemsRecord(draft.items),
+        items: Object.fromEntries(lines.map((l) => [l.material_name, true])),
+        line_items: lines,
         site_name: draft.site_name.trim() || null,
         team_leader_name: draft.team_leader_name.trim() || null,
         created_at: new Date(draft.created_at).toISOString(),
@@ -488,7 +528,7 @@ export function UniformEntryDetails({
                   <p className="text-[11px] text-muted-foreground">
                     Expiry:{' '}
                     <span className="font-medium text-foreground/80">{addExpiryPreview ?? '—'}</span>{' '}
-                    (6 months)
+                    ({renewalMonths} month{renewalMonths === 1 ? '' : 's'})
                   </p>
                 </div>
                 <div className="space-y-1.5">
@@ -510,25 +550,11 @@ export function UniformEntryDetails({
                   />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Items Given *</Label>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                    {UNIFORM_ITEMS.map((item) => (
-                      <label
-                        key={item.key}
-                        className={cn(
-                          'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-accent/50',
-                          addForm.items[item.key] === true && 'border-brand/40 bg-brand/5',
-                        )}
-                      >
-                        <Checkbox
-                          checked={addForm.items[item.key] === true}
-                          onCheckedChange={(c) => patchAddItem(item.key, c === true)}
-                        />
-                        <span aria-hidden>{item.emoji}</span>
-                        {item.label}
-                      </label>
-                    ))}
-                  </div>
+                  <UniformMaterialPicker
+                    materials={materials ?? []}
+                    drafts={addForm.drafts}
+                    onDraftsChange={(next) => patchAdd({ drafts: next })}
+                  />
                 </div>
               </div>
               <div className="mt-4 flex justify-end gap-2">
@@ -556,7 +582,7 @@ export function UniformEntryDetails({
         <EmptyState
           icon={<Shirt size={22} />}
           title="No uniform entries yet"
-          description={`${employee.full_name} has no uniform records. Add the first issued uniform entry to start tracking its 6-month renewal.`}
+          description={`${employee.full_name} has no uniform records. Add the first issued uniform entry to start tracking its ${renewalMonths}-month renewal.`}
           action={
             <Button
               className="brand-gradient rounded-lg text-brand-foreground hover:opacity-90"
@@ -671,17 +697,12 @@ export function UniformEntryDetails({
                           />
                         </TableCell>
                         <TableCell className="whitespace-normal">
-                          <div className="grid max-w-[260px] grid-cols-2 gap-x-3 gap-y-1">
-                            {UNIFORM_ITEMS.map((item) => (
-                              <label key={item.key} className="flex cursor-pointer items-center gap-1.5 text-[11px]">
-                                <Checkbox
-                                  checked={draft.items[item.key] === true}
-                                  onCheckedChange={(c) => patchDraftItem(item.key, c === true)}
-                                />
-                                <span aria-hidden>{item.emoji}</span>
-                                {item.label}
-                              </label>
-                            ))}
+                          <div className="max-w-[300px]">
+                            <UniformMaterialPicker
+                              materials={materials ?? []}
+                              drafts={draft.drafts}
+                              onDraftsChange={(next) => patchDraft({ drafts: next })}
+                            />
                           </div>
                         </TableCell>
                         <TableCell>
@@ -767,7 +788,7 @@ export function UniformEntryDetails({
                           )}
                         </TableCell>
                         <TableCell className="whitespace-normal">
-                          <UniformItemBadges items={e.items} />
+                          <UniformLinesBadges items={e.items} lineItems={e.line_items} />
                         </TableCell>
                         <TableCell>
                           <span className="whitespace-nowrap text-xs text-muted-foreground">

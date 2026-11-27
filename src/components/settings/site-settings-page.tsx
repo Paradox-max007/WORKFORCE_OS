@@ -21,7 +21,7 @@
 // ============================================================================
 
 import {
-  Bot, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, Save, ShieldCheck,
+  Bot, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, RefreshCw, Save, Shirt, ShieldCheck,
   Sun, Moon, XCircle, Eye, Upload, Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -143,6 +143,9 @@ export function SiteSettingsPage() {
   const [aiApiKey, setAiApiKey] = useState('');
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [savingAi, setSavingAi] = useState(false);
+  // uniform / material renewal duration (months) — Uniform Registry follows it
+  const [renewalMonths, setRenewalMonths] = useState(String(settings.uniform_renewal_months));
+  const [savingRenewal, setSavingRenewal] = useState(false);
   // AI provider mode — true after the Custom chip is clicked (until a preset
   // is picked), so the chip + helper text stay visible while typing
   const [customProviderMode, setCustomProviderMode] = useState(false);
@@ -162,7 +165,8 @@ export function SiteSettingsPage() {
     setLogoUrl(settings.logo_url ?? '');
     setAiBaseUrl(settings.ai_base_url);
     setAiModel(settings.ai_model);
-  }, [settings.project_name, settings.company_name, settings.logo_url, settings.ai_base_url, settings.ai_model]);
+    setRenewalMonths(String(settings.uniform_renewal_months));
+  }, [settings.project_name, settings.company_name, settings.logo_url, settings.ai_base_url, settings.ai_model, settings.uniform_renewal_months]);
 
   // load the AI scope once (and when the underlying data changes)
   const dataVersion = useRealtimeVersion(['employee', 'site', 'attendance', 'payroll_period', 'advance_record']);
@@ -252,6 +256,26 @@ export function SiteSettingsPage() {
     }
   };
 
+  // uniform / material renewal duration — 1..60 months, applied org-wide
+  const saveRenewal = async () => {
+    const months = Math.round(Number(renewalMonths));
+    if (!Number.isFinite(months) || months < 1 || months > 60) {
+      toast.error('Renewal duration must be between 1 and 60 months');
+      return;
+    }
+    setSavingRenewal(true);
+    try {
+      await updateSettings({ uniform_renewal_months: months });
+      toast.success('Renewal duration saved', {
+        description: `Every NEW uniform entry now expires after ${months} month${months === 1 ? '' : 's'} — existing entries keep their own expiry date. The Uniform Registry follows it live.`,
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the renewal duration');
+    } finally {
+      setSavingRenewal(false);
+    }
+  };
+
   const saveAi = async () => {
     setSavingAi(true);
     try {
@@ -318,6 +342,7 @@ export function SiteSettingsPage() {
   const generalDirty = projectName !== settings.project_name
     || companyName !== settings.company_name
     || logoUrl !== (settings.logo_url ?? '');
+  const renewalDirty = Math.round(Number(renewalMonths) || 0) !== settings.uniform_renewal_months;
   const aiDirty = aiBaseUrl !== settings.ai_base_url || aiModel !== settings.ai_model || aiApiKey.trim() !== '';
   // a preset chip is active when the staged URL matches it; the CUSTOM chip
   // is active when a non-preset URL is staged (any OpenAI-compatible endpoint)
@@ -442,6 +467,72 @@ export function SiteSettingsPage() {
                 <Button onClick={saveGeneral} disabled={savingGeneral || !generalDirty} className="gap-1.5 font-semibold">
                   {savingGeneral ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
                   Save branding
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ---- Uniform & materials renewal duration ---- */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Shirt size={16} className="text-brand" /> Uniform &amp; materials
+              </CardTitle>
+              <CardDescription>
+                How long a uniform / material issue lasts before the Uniform Registry&apos;s Renewal
+                column flags it as available again. Applies to every new entry (existing entries keep
+                their own expiry date).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="uniform-renewal-months">Renewal duration (months)</Label>
+                  <Input
+                    id="uniform-renewal-months"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={renewalMonths}
+                    onChange={(e) => setRenewalMonths(e.target.value)}
+                    aria-label="Uniform renewal duration in months"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    1–60 months — currently {settings.uniform_renewal_months} month
+                    {settings.uniform_renewal_months === 1 ? '' : 's'}.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Quick picks</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {[3, 6, 12, 24].map((m) => (
+                      <Button
+                        key={m}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={settings.uniform_renewal_months === m}
+                        className={cn(
+                          'h-9 gap-1 font-medium',
+                          settings.uniform_renewal_months === m && 'border-brand/50 bg-brand/10 text-brand',
+                        )}
+                        onClick={() => setRenewalMonths(String(m))}
+                      >
+                        <RefreshCw size={13} />
+                        {m} month{m === 1 ? '' : 's'}
+                      </Button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Set a value (or a quick pick), then save — the Uniform Registry, its entry forms
+                    and expiry previews follow it live.
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <Button onClick={saveRenewal} disabled={savingRenewal || !renewalDirty} className="gap-1.5 font-semibold">
+                  {savingRenewal ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                  Save renewal duration
                 </Button>
               </div>
             </CardContent>

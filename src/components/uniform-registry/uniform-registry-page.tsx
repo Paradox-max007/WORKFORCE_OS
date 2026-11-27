@@ -3,16 +3,23 @@
 // ============================================================================
 // PULSE Workforce OS — Uniform Registry (list + shared create/renew dialog)
 // ----------------------------------------------------------------------------
-// Groups every non-deleted uniform entry per employee (newest entry + record
-// count), with search / site filters, pagination, mobile cards, and a per-
-// employee drill-down (UniformEntryDetails). All mutations go through dataApi
-// and refetch live via useRealtimeVersion.
+// Two tabs:
+//   • REGISTRY  — groups every non-deleted uniform entry per employee (newest
+//                entry + record count), with search / site filters,
+//                pagination, mobile cards, and a per-employee drill-down
+//                (UniformEntryDetails)
+//   • MATERIALS — the stock catalog every issue draws from: add / edit /
+//                deactivate / delete materials, flag size-required ones
+//                (shoes, uniforms), and track how many units remain in stock
+//                vs how many were distributed
+// All mutations go through dataApi and refetch live via useRealtimeVersion.
 // ============================================================================
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, Crown, Eye, History,
-  Info, Loader2, Plus, RefreshCw, RotateCcw, Search, Shield, Shirt, Trash2,
+  Info, Loader2, Package, PackagePlus, Pencil, Plus, RefreshCw, RotateCcw, Ruler, Save,
+  Search, Shirt, Shield, Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -27,22 +34,28 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmployeeCombobox } from '@/components/shared/employee-combobox';
-import { EmptyState, PageHeader, SkeletonRows } from '@/components/shared/primitives';
+import { EmptyState, PageHeader, SectionTitle, SkeletonRows, StatCard } from '@/components/shared/primitives';
 import { useBranchScope } from '@/components/shared/branch-scope';
 import { dataApi } from '@/lib/data';
-import { daysUntil, fmtDate } from '@/lib/format';
+import { daysUntil, fmtDate, fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useRealtimeVersion } from '@/store/realtime';
+import { useSettingsStore } from '@/store/settings-store';
 import {
-  UNIFORM_ITEMS,
   type EmployeeInput, type EmployeeVM, type SiteWithCount, type UniformEntry,
+  type UniformMaterial, type UniformMaterialInput,
 } from '@/lib/types';
 import {
-  DocTypeBadge, RenewalBadge, RenewalTag, UniformEntryDetails, UniformItemBadges,
-  buildItemsRecord, errMessage, formatExpiryPreview, todayYMD,
+  DocTypeBadge, RenewalBadge, RenewalTag, UniformEntryDetails, errMessage,
+  formatExpiryPreview, todayYMD,
 } from './uniform-entry-details';
+import {
+  UniformLinesBadges, UniformMaterialPicker, materialEmoji,
+  draftsToLineItems, lineItemsToDrafts, type MaterialDraft,
+} from './uniform-material-picker';
 
 const PAGE_SIZE = 10;
 const NO_SITE = '__none__';
@@ -93,7 +106,9 @@ const toEmployeeInput = (e: EmployeeVM): EmployeeInput => ({
 // Registry page
 // ---------------------------------------------------------------------------
 export function UniformRegistryPage() {
-  const version = useRealtimeVersion(['uniform_registry', 'employee', 'site']);
+  const version = useRealtimeVersion(['uniform_registry', 'uniform_material', 'employee', 'site', 'site_settings']);
+  // renewal duration (months) — super-admin configurable on the Settings page
+  const renewalMonths = useSettingsStore((s) => s.settings.uniform_renewal_months) || 6;
 
   // branch scope — a normal admin only sees the uniform records of their
   // branches' employees and can only issue tokens for them
@@ -102,6 +117,8 @@ export function UniformRegistryPage() {
   const [entries, setEntries] = useState<UniformEntry[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeVM[] | null>(null);
   const [sites, setSites] = useState<SiteWithCount[] | null>(null);
+  const [materials, setMaterials] = useState<UniformMaterial[] | null>(null);
+  const [tab, setTab] = useState<'registry' | 'materials'>('registry');
 
   // filters
   const [search, setSearch] = useState('');
@@ -116,6 +133,17 @@ export function UniformRegistryPage() {
   const [dialogTarget, setDialogTarget] = useState<DialogTarget | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
 
+  // ---- materials tab ------------------------------------------------------------
+  const [matSearch, setMatSearch] = useState('');
+  const [matOpen, setMatOpen] = useState(false);
+  const [editingMat, setEditingMat] = useState<UniformMaterial | null>(null);
+  const [matName, setMatName] = useState('');
+  const [matNeedsSize, setMatNeedsSize] = useState(false);
+  const [matQty, setMatQty] = useState('');
+  const [matSaving, setMatSaving] = useState(false);
+  const [deleteMatTarget, setDeleteMatTarget] = useState<UniformMaterial | null>(null);
+  const [deletingMat, setDeletingMat] = useState(false);
+
   const openDialog = (t: DialogTarget) => {
     setDialogTarget(t);
     setDialogOpen(true);
@@ -125,21 +153,24 @@ export function UniformRegistryPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [es, emps, sts] = await Promise.all([
+      const [es, emps, sts, mats] = await Promise.all([
         dataApi.listUniformEntries(),
         dataApi.listEmployees(),
         dataApi.listSites(),
+        dataApi.listUniformMaterials(),
       ]);
       if (!cancelled) {
         setEntries(es);
         setEmployees(emps);
         setSites(sts);
+        setMaterials(mats);
       }
     })().catch(() => {
       if (!cancelled) {
         setEntries([]);
         setEmployees([]);
         setSites([]);
+        setMaterials([]);
       }
     });
     return () => { cancelled = true; };
@@ -209,7 +240,7 @@ export function UniformRegistryPage() {
     ? filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
     : null;
 
-  const loading = entries === null || employees === null || sites === null;
+  const loading = entries === null || employees === null || sites === null || materials === null;
   const filtersActive = debouncedSearch.trim() !== '' || siteFilter !== 'all';
 
   const resetFilters = () => {
@@ -217,6 +248,92 @@ export function UniformRegistryPage() {
     setDebouncedSearch('');
     setSiteFilter('all');
     setPage(1);
+  };
+
+  // ---- materials tab: distributed = issued units summed from every live
+  // entry's line snapshots (name-keyed — snapshots survive catalog edits);
+  // branch-scoped like the registry rows so every admin only sees their own
+  // branches' distribution
+  const distributedByName = useMemo(() => {
+    const map = new Map<string, number>();
+    (entries ?? []).forEach((e) => {
+      const emp = employeeMap.get(e.employee_id);
+      if (emp && !scope.employeeInScope(emp)) return;
+      (e.line_items ?? []).forEach((l) => {
+        map.set(l.material_name, (map.get(l.material_name) ?? 0) + (Math.floor(l.qty) || 0));
+      });
+    });
+    return map;
+  }, [entries, employeeMap, scope]);
+
+  const filteredMaterials = useMemo(() => {
+    if (!materials) return null;
+    const q = matSearch.trim().toLowerCase();
+    return materials.filter((m) => !q || m.name.toLowerCase().includes(q));
+  }, [materials, matSearch]);
+
+  // ---- materials tab: add / edit / delete -----------------------------------
+  const openMatDialog = (mat: UniformMaterial | null) => {
+    setEditingMat(mat);
+    setMatName(mat?.name ?? '');
+    setMatNeedsSize(mat?.needs_size ?? false);
+    setMatQty(mat ? String(mat.quantity_available) : '');
+    setMatOpen(true);
+  };
+
+  const saveMat = async () => {
+    if (matSaving) return;
+    const input: UniformMaterialInput = {
+      id: editingMat?.id,
+      name: matName,
+      needs_size: matNeedsSize,
+      quantity_available: Number(matQty),
+      ...(editingMat ? { is_active: editingMat.is_active } : {}),
+    };
+    setMatSaving(true);
+    try {
+      await dataApi.saveUniformMaterial(input);
+      toast.success(editingMat ? 'Material updated' : 'Material added', {
+        description: `${matName.trim()} — ${Math.round(Number(matQty) || 0)} available${matNeedsSize ? ' · size recorded at issue' : ''}.`,
+      });
+      setMatOpen(false);
+    } catch (err) {
+      toast.error(errMessage(err));
+    } finally {
+      setMatSaving(false);
+    }
+  };
+
+  const toggleMatActive = async (mat: UniformMaterial) => {
+    try {
+      await dataApi.saveUniformMaterial({
+        id: mat.id, name: mat.name, needs_size: mat.needs_size,
+        quantity_available: mat.quantity_available, is_active: !mat.is_active,
+      });
+      toast.success(mat.is_active ? `${mat.name} deactivated` : `${mat.name} reactivated`, {
+        description: mat.is_active
+          ? 'Kept in history — it can no longer be issued.'
+          : 'Available for issuing again.',
+      });
+    } catch (err) {
+      toast.error(errMessage(err));
+    }
+  };
+
+  const deleteMat = async () => {
+    if (!deleteMatTarget || deletingMat) return;
+    setDeletingMat(true);
+    try {
+      await dataApi.deleteUniformMaterial(deleteMatTarget.id);
+      toast.success(`${deleteMatTarget.name} deleted`, {
+        description: 'Past entries keep their own snapshot of it.',
+      });
+      setDeleteMatTarget(null);
+    } catch (err) {
+      toast.error(errMessage(err));
+    } finally {
+      setDeletingMat(false);
+    }
   };
 
   const handleDeleteEntry = async (entry: UniformEntry) => {
@@ -274,7 +391,7 @@ export function UniformRegistryPage() {
           >
             <PageHeader
               title="Uniform Registry"
-              description="Track issued uniforms, safety gear and 6-month renewals"
+              description={`Track issued uniforms, safety gear and ${renewalMonths}-month renewals`}
               actions={
                 <Button
                   className="brand-gradient rounded-lg text-brand-foreground shadow-lg shadow-brand/20 hover:opacity-90"
@@ -296,6 +413,138 @@ export function UniformRegistryPage() {
               </div>
             ) : (
               <>
+                {/* Registry / Materials tabs */}
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <Tabs value={tab} onValueChange={(v) => setTab(v as 'registry' | 'materials')}>
+                    <TabsList>
+                      <TabsTrigger value="registry" className="gap-1.5">
+                        <Shirt size={13} /> Registry
+                      </TabsTrigger>
+                      <TabsTrigger value="materials" className="gap-1.5">
+                        <Package size={13} /> Materials
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  {tab === 'materials' && (
+                    <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                      <div className="relative w-full sm:max-w-xs">
+                        <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                        <Input value={matSearch} onChange={(e) => setMatSearch(e.target.value)} placeholder="Search materials…" className="h-10 bg-card pl-9 pr-9" aria-label="Search materials" />
+                        {matSearch && (
+                          <button type="button" onClick={() => setMatSearch('')} aria-label="Clear search" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                            <RotateCcw size={14} />
+                          </button>
+                        )}
+                      </div>
+                      <Button className="gap-1.5" onClick={() => openMatDialog(null)}>
+                        <Plus size={15} /> Add Material
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {tab === 'materials' ? (
+                  /* ---- MATERIALS tab — the stock catalog every issue draws from ---- */
+                  (filteredMaterials?.length ?? 0) === 0 ? (
+                    <EmptyState
+                      icon={<Package size={22} />}
+                      title={matSearch ? 'No matching materials' : 'No materials yet'}
+                      description={matSearch
+                        ? 'Try a different search term.'
+                        : 'Add the uniforms, shoes and safety gear you hand out. Materials flagged as size-required (shoes, uniforms) ask for the size on every issue, and the stock is tracked both directions — what you have and what you distributed.'}
+                      action={
+                        <Button className="gap-2" onClick={() => openMatDialog(null)}>
+                          <Plus size={15} /> Add the first material
+                        </Button>
+                      }
+                    />
+                  ) : (
+                    <>
+                      <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                        <StatCard label="Active materials" value={(materials ?? []).filter((m) => m.is_active).length} icon={<Package size={18} />} tone="brand" hint={`${(materials ?? []).length} total incl. deactivated`} />
+                        <StatCard label="Units in stock" value={(materials ?? []).reduce((n, m) => n + m.quantity_available, 0)} icon={<PackagePlus size={18} />} tone="cyan" hint="across every material" />
+                        <StatCard label="Units distributed" value={Array.from(distributedByName.values()).reduce((n, v) => n + v, 0)} icon={<History size={18} />} tone="emerald" hint="issued on live entries" />
+                        <StatCard label="Renewal duration" value={renewalMonths} icon={<RefreshCw size={18} />} tone="amber" hint="months — set on Site Settings" />
+                      </div>
+                      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="card-glow overflow-hidden rounded-xl border bg-card">
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead className="px-4 py-3 text-xs uppercase tracking-wide text-muted-foreground">Material</TableHead>
+                                <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Size</TableHead>
+                                <TableHead className="px-3 py-3 text-right text-xs uppercase tracking-wide text-muted-foreground">In stock</TableHead>
+                                <TableHead className="px-3 py-3 text-right text-xs uppercase tracking-wide text-muted-foreground">Distributed</TableHead>
+                                <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Status</TableHead>
+                                <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Updated</TableHead>
+                                <TableHead className="px-4 py-3 text-right text-xs uppercase tracking-wide text-muted-foreground">Actions</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {filteredMaterials!.map((m) => {
+                                const emoji = materialEmoji(m.name);
+                                return (
+                                  <TableRow key={m.id} className={cn(!m.is_active && 'opacity-55')}>
+                                    <TableCell className="px-4 py-3">
+                                      <div className="flex items-center gap-2.5">
+                                        <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', m.is_active ? 'bg-brand/10 text-brand' : 'bg-muted text-muted-foreground')}>
+                                          {emoji ? <span aria-hidden>{emoji}</span> : <Package size={15} />}
+                                        </span>
+                                        <p className="text-sm font-medium">{m.name}</p>
+                                      </div>
+                                    </TableCell>
+                                    <TableCell className="px-3 py-3">
+                                      {m.needs_size ? (
+                                        <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[11px] font-semibold text-sky-500">
+                                          <Ruler size={11} /> Required
+                                        </span>
+                                      ) : (
+                                        <span className="text-xs text-muted-foreground">—</span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-3 text-right">
+                                      <span className={cn('inline-flex items-center rounded-md px-2 py-0.5 font-mono text-sm font-semibold tabular-nums',
+                                        !m.is_active ? 'text-muted-foreground'
+                                          : m.quantity_available === 0 ? 'bg-rose-500/10 text-rose-500'
+                                            : 'bg-emerald-500/10 text-emerald-500')}>
+                                        {m.quantity_available}
+                                      </span>
+                                    </TableCell>
+                                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-muted-foreground">
+                                      {distributedByName.get(m.name) ?? 0}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-3 text-xs">
+                                      {m.is_active ? (
+                                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">Active</span>
+                                      ) : (
+                                        <span className="inline-flex items-center rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[11px] font-semibold text-zinc-400">Deactivated</span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-3 text-xs text-muted-foreground">{fmtDateTime(m.updated_at).split('·')[0]}</TableCell>
+                                    <TableCell className="px-4 py-3">
+                                      <div className="flex items-center justify-end gap-1">
+                                        <Button variant="ghost" size="icon" className="size-8" aria-label={`Edit ${m.name}`} onClick={() => openMatDialog(m)} title="Edit name / size / quantity">
+                                          <Pencil size={14} />
+                                        </Button>
+                                        <Button variant="ghost" size="sm" className="h-8 px-2.5 text-[11px]" onClick={() => void toggleMatActive(m)}>
+                                          {m.is_active ? 'Deactivate' : 'Activate'}
+                                        </Button>
+                                        <Button variant="ghost" size="icon" className="size-8 text-rose-500 hover:text-rose-600" aria-label={`Delete ${m.name}`} onClick={() => setDeleteMatTarget(m)} title="Delete from the catalog (past entries keep their snapshot)">
+                                          <Trash2 size={14} />
+                                        </Button>
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </motion.div>
+                    </>
+                  )
+                ) : (
+                  <>
                 {/* Filters */}
                 <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
                   <div className="relative w-full sm:max-w-sm">
@@ -342,7 +591,7 @@ export function UniformRegistryPage() {
                     <EmptyState
                       icon={<Shirt size={22} />}
                       title="No uniform entries yet"
-                      description="Start tracking issued uniforms, safety gear and their 6-month renewals by creating the first entry."
+                      description={`Start tracking issued uniforms, safety gear and their ${renewalMonths}-month renewals by creating the first entry.`}
                       action={
                         <Button
                           className="brand-gradient rounded-lg text-brand-foreground hover:opacity-90"
@@ -415,7 +664,7 @@ export function UniformRegistryPage() {
                                 </span>
                               </TableCell>
                               <TableCell className="whitespace-normal">
-                                <UniformItemBadges items={row.entry.items} />
+                                <UniformLinesBadges items={row.entry.items} lineItems={row.entry.line_items} />
                               </TableCell>
                               <TableCell>
                                 <span className="text-xs">
@@ -487,7 +736,7 @@ export function UniformRegistryPage() {
                             <DocTypeBadge docType={row.entry.document_type} />
                             <span className="font-mono text-xs">{row.entry.document_number}</span>
                           </div>
-                          <UniformItemBadges items={row.entry.items} />
+                          <UniformLinesBadges items={row.entry.items} lineItems={row.entry.line_items} />
                           <div className="space-y-1 text-[11px] text-muted-foreground">
                             <p>
                               Site:{' '}
@@ -529,11 +778,109 @@ export function UniformRegistryPage() {
                     )}
                   </>
                 )}
+                  </>
+                )}
               </>
             )}
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Add / edit MATERIAL dialog (Materials tab) */}
+      <Dialog open={matOpen} onOpenChange={setMatOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{editingMat ? 'Edit Material' : 'Add Material'}</DialogTitle>
+            <DialogDescription>
+              {editingMat
+                ? 'Rename it, change the stock or whether a size is recorded at issue. Past entries keep their own snapshot.'
+                : 'Add a uniform, pair of shoes or safety gear to the catalog. The stock is decremented on every issue and restored when an entry is deleted.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="mat-name">Material name *</Label>
+              <Input
+                id="mat-name"
+                value={matName}
+                onChange={(e) => setMatName(e.target.value)}
+                placeholder="e.g. Safety Jacket"
+                maxLength={60}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="mat-qty">Quantity available *</Label>
+              <Input
+                id="mat-qty"
+                type="number"
+                min={0}
+                value={matQty}
+                onChange={(e) => setMatQty(e.target.value)}
+                placeholder="e.g. 50"
+                aria-label="Quantity available"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Units currently in stock. Raise it to restock — issuing entries takes units out.
+              </p>
+            </div>
+            <label
+              className={cn(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50',
+                matNeedsSize && 'border-sky-500/40 bg-sky-500/5',
+              )}
+            >
+              <Checkbox
+                checked={matNeedsSize}
+                onCheckedChange={(c) => setMatNeedsSize(c === true)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="flex items-center gap-1.5 text-sm font-medium">
+                  <Ruler size={13} className="text-sky-500" /> Size required at issue
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                  e.g. shoes and uniforms — the issuing form asks which size (42, L, XL…) was handed out, so stock and distribution are tracked per size.
+                </span>
+              </span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMatOpen(false)} disabled={matSaving}>
+              Cancel
+            </Button>
+            <Button
+              className="gap-1.5 font-semibold"
+              onClick={() => void saveMat()}
+              disabled={matSaving || !matName.trim() || matQty.trim() === ''}
+            >
+              {matSaving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+              {editingMat ? 'Save changes' : 'Add material'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete MATERIAL confirm (Materials tab) */}
+      <AlertDialog open={!!deleteMatTarget} onOpenChange={(o) => { if (!o) setDeleteMatTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteMatTarget?.name ?? 'material'}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              It will be removed from the catalog and can no longer be issued. Past entries keep
+              their own snapshot of it, so history stays readable. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingMat}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => void deleteMat()}
+            >
+              {deletingMat ? 'Deleting…' : 'Delete'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Shared Create / Renew dialog (available over both views) — the
           employee pool is already branch-scoped by the page */}
@@ -542,6 +889,7 @@ export function UniformRegistryPage() {
         target={dialogTarget}
         employees={(employees ?? []).filter(scope.employeeInScope)}
         sites={sites ?? []}
+        materials={materials ?? []}
         onClose={() => setDialogOpen(false)}
       />
     </div>
@@ -759,12 +1107,14 @@ function CreateRenewDialog({
   target,
   employees,
   sites,
+  materials,
   onClose,
 }: {
   open: boolean;
   target: DialogTarget | null;
   employees: EmployeeVM[];
   sites: SiteWithCount[];
+  materials: UniformMaterial[];
   onClose: () => void;
 }) {
   return (
@@ -778,6 +1128,7 @@ function CreateRenewDialog({
             renewEntry={target.mode === 'renew' ? target.entry : null}
             employees={employees}
             sites={sites}
+            materials={materials}
             onClose={onClose}
           />
         )}
@@ -790,7 +1141,8 @@ interface EntryFormState {
   employeeId: string | null;
   docType: 'id' | 'passport';
   docNumber: string;
-  items: Record<string, boolean>;
+  /** issued material lines (catalog-driven: material + qty + size) */
+  drafts: MaterialDraft[];
   siteName: string | null;
   leaderId: string | null;
   leaderFreeText: string;
@@ -803,6 +1155,7 @@ function EntryForm({
   renewEntry,
   employees,
   sites,
+  materials,
   onClose,
 }: {
   mode: 'create' | 'renew';
@@ -810,10 +1163,13 @@ function EntryForm({
   renewEntry: UniformEntry | null;
   employees: EmployeeVM[];
   sites: SiteWithCount[];
+  materials: UniformMaterial[];
   onClose: () => void;
 }) {
   const isRenew = mode === 'renew' && renewEntry !== null;
   const [submitting, setSubmitting] = useState(false);
+  // renewal duration (months) — super-admin configurable on the Settings page
+  const renewalMonths = useSettingsStore((s) => s.settings.uniform_renewal_months) || 6;
 
   const makeInitialState = (): EntryFormState => {
     if (mode === 'renew' && renewEntry) {
@@ -827,7 +1183,7 @@ function EntryForm({
         employeeId: renewEntry.employee_id,
         docType: renewEntry.document_type,
         docNumber: renewEntry.document_number,
-        items: { ...renewEntry.items },
+        drafts: lineItemsToDrafts(renewEntry.line_items),
         siteName: site ? site.name : null,
         leaderId: leader ? leader.id : null,
         leaderFreeText: site ? '' : renewEntry.team_leader_name ?? '',
@@ -847,7 +1203,7 @@ function EntryForm({
       employeeId: presetEmployeeId,
       docType: doc ? doc.type : 'passport',
       docNumber: doc ? doc.number : '',
-      items: {},
+      drafts: [],
       siteName: null,
       leaderId: null,
       leaderFreeText: '',
@@ -857,8 +1213,6 @@ function EntryForm({
 
   const [state, setState] = useState<EntryFormState>(makeInitialState);
   const patch = (p: Partial<EntryFormState>) => setState((prev) => ({ ...prev, ...p }));
-  const patchItem = (key: string, value: boolean) =>
-    setState((prev) => ({ ...prev, items: { ...prev.items, [key]: value } }));
 
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.status === 'active'), [employees]);
@@ -875,7 +1229,7 @@ function EntryForm({
     () => (siteObj ? employees.find((e) => e.is_team_leader && e.team_leader_site_id === siteObj.id) ?? null : null),
     [employees, siteObj],
   );
-  const expiryPreview = formatExpiryPreview(state.createdDate);
+  const expiryPreview = formatExpiryPreview(state.createdDate, renewalMonths);
 
   const handleEmployeeChange = (id: string | null) => {
     const emp = id ? activeEmployees.find((e) => e.id === id) ?? null : null;
@@ -907,8 +1261,19 @@ function EntryForm({
       toast.error('Document number is required');
       return;
     }
-    if (!UNIFORM_ITEMS.some((i) => state.items[i.key] === true)) {
+    // issued material lines — at least one, and a SIZE on every
+    // size-required material (shoes / uniforms)
+    const lines = draftsToLineItems(state.drafts);
+    if (lines.length === 0) {
       toast.error('Select at least one item given');
+      return;
+    }
+    const matById = new Map(materials.map((m) => [m.id, m] as const));
+    const sizeMissing = state.drafts.find(
+      (d) => matById.get(d.material_id)?.needs_size && !d.size.trim(),
+    );
+    if (sizeMissing) {
+      toast.error(`Enter the size issued for ${sizeMissing.material_name} (e.g. 42 / L)`);
       return;
     }
     if (!state.createdDate) {
@@ -926,7 +1291,8 @@ function EntryForm({
         employee_id: state.employeeId,
         document_type: state.docType,
         document_number: state.docNumber.trim(),
-        items: buildItemsRecord(state.items),
+        items: Object.fromEntries(lines.map((l) => [l.material_name, true])),
+        line_items: lines,
         site_name: siteObj ? siteObj.name : null,
         team_leader_name: teamLeaderName,
         created_at: new Date(state.createdDate).toISOString(),
@@ -970,7 +1336,7 @@ function EntryForm({
         <DialogDescription>
           {isRenew && renewEntry
             ? `Renewing the uniform record with token #${renewEntry.token_number} for ${renewEntry.employee_name}.`
-            : 'Record an issued uniform, safety gear and its 6-month renewal. Token and uniform IDs are assigned automatically.'}
+            : `Record an issued uniform, safety gear and its ${renewalMonths}-month renewal. Token and uniform IDs are assigned automatically.`}
         </DialogDescription>
       </DialogHeader>
 
@@ -1023,7 +1389,8 @@ function EntryForm({
           />
           <p className="text-[11px] text-muted-foreground">
             Expiry:{' '}
-            <span className="font-medium text-foreground/80">{expiryPreview ?? '—'}</span> (6 months)
+            <span className="font-medium text-foreground/80">{expiryPreview ?? '—'}</span>{' '}
+            ({renewalMonths} month{renewalMonths === 1 ? '' : 's'})
           </p>
         </div>
         <div className="space-y-1.5">
@@ -1083,26 +1450,12 @@ function EntryForm({
             />
           )}
         </div>
-        <div className="space-y-1.5 sm:col-span-2">
-          <Label>Items Given *</Label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {UNIFORM_ITEMS.map((item) => (
-              <label
-                key={item.key}
-                className={cn(
-                  'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-accent/50',
-                  state.items[item.key] === true && 'border-brand/40 bg-brand/5',
-                )}
-              >
-                <Checkbox
-                  checked={state.items[item.key] === true}
-                  onCheckedChange={(c) => patchItem(item.key, c === true)}
-                />
-                <span aria-hidden>{item.emoji}</span>
-                {item.label}
-              </label>
-            ))}
-          </div>
+        <div className="sm:col-span-2">
+          <UniformMaterialPicker
+            materials={materials}
+            drafts={state.drafts}
+            onDraftsChange={(next) => patch({ drafts: next })}
+          />
         </div>
       </div>
 

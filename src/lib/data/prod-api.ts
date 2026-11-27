@@ -69,6 +69,8 @@ import {
   type UniformEntry,
   type UniformEntryInput,
   type UniformEntryUpdate,
+  type UniformMaterial,
+  type UniformMaterialInput,
   type Warning,
   type WarningVM,
 } from '@/lib/types';
@@ -173,6 +175,7 @@ function ensureRealtimeChannel(): void {
     'termination_letter',
     'medicine',
     'medicine_record',
+    'uniform_material',
   ];
 
   // Clean up any stale channel on the same topic before subscribing
@@ -1167,8 +1170,11 @@ export const prodApi = {
       p_token_number: input.token_number,
       p_is_renewal: input.is_renewal,
       p_previous_token_id: input.previous_token_id,
+      p_line_items: input.line_items ?? [],
     });
     assertOk(error);
+    // own-write refresh — the registry list AND the material stock update now
+    notifyLocal(['uniform_registry', 'uniform_material']);
     return data as unknown as UniformEntry;
   },
 
@@ -1183,14 +1189,49 @@ export const prodApi = {
       p_site_name: input.site_name,
       p_team_leader_name: input.team_leader_name,
       p_created_at: input.created_at,
+      p_line_items: input.line_items ?? null,
     });
     assertOk(error);
+    notifyLocal(['uniform_registry', 'uniform_material']);
     return data as unknown as UniformEntry;
   },
 
   async deleteUniformEntry(id: string): Promise<void> {
     const { error } = await sb().rpc('delete_uniform_entry', { p_id: id });
     assertOk(error);
+    // the deleted entry's stock is restored → refresh the materials too
+    notifyLocal(['uniform_registry', 'uniform_material']);
+  },
+
+  // ---- uniform material catalog (20261127b RPCs) ------------------------------
+
+  async listUniformMaterials(): Promise<UniformMaterial[]> {
+    const { data, error } = await sb().from('uniform_material')
+      .select('*')
+      .order('name', { ascending: true });
+    assertOk(error);
+    return (data ?? []) as unknown as UniformMaterial[];
+  },
+
+  async saveUniformMaterial(input: UniformMaterialInput): Promise<UniformMaterial> {
+    const { data, error } = await sb().rpc('save_uniform_material', {
+      p_payload: {
+        id: input.id ?? null,
+        name: input.name,
+        needs_size: input.needs_size ?? null,
+        quantity_available: input.quantity_available,
+        is_active: input.is_active ?? null,
+      },
+    });
+    assertOk(error);
+    notifyLocal(['uniform_material']);
+    return data as unknown as UniformMaterial;
+  },
+
+  async deleteUniformMaterial(id: string): Promise<void> {
+    const { error } = await sb().rpc('delete_uniform_material', { p_id: id });
+    assertOk(error);
+    notifyLocal(['uniform_material']);
   },
 
   // ---- medicine registry (20261126 RPCs) --------------------------------------
@@ -1379,6 +1420,7 @@ export const prodApi = {
         ai_base_url: (row.ai_base_url as string) || DEFAULT_SITE_SETTINGS.ai_base_url,
         ai_model: (row.ai_model as string) || DEFAULT_SITE_SETTINGS.ai_model,
         ai_api_key_masked: (row.ai_api_key_masked as string) ?? '',
+        uniform_renewal_months: Number(row.uniform_renewal_months ?? DEFAULT_SITE_SETTINGS.uniform_renewal_months),
         updated_at: (row.updated_at as string | null) ?? null,
         updated_by_name: (row.updated_by_name as string | null) ?? null,
       };
@@ -1401,6 +1443,7 @@ export const prodApi = {
       p_ai_model: input.ai_model ?? null,
       // null = keep the stored key, '' = clear it
       p_ai_api_key: input.ai_api_key ?? null,
+      p_uniform_renewal_months: input.uniform_renewal_months ?? null,
     });
     assertOk(error);
     const row = (data ?? {}) as Record<string, unknown>;
@@ -1414,6 +1457,7 @@ export const prodApi = {
       ai_base_url: (row.ai_base_url as string) || DEFAULT_SITE_SETTINGS.ai_base_url,
       ai_model: (row.ai_model as string) || DEFAULT_SITE_SETTINGS.ai_model,
       ai_api_key_masked: (row.ai_api_key_masked as string) ?? '',
+      uniform_renewal_months: Number(row.uniform_renewal_months ?? DEFAULT_SITE_SETTINGS.uniform_renewal_months),
       updated_at: (row.updated_at as string | null) ?? null,
       updated_by_name: (row.updated_by_name as string | null) ?? null,
     };

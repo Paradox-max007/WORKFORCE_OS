@@ -328,7 +328,13 @@ export interface UniformEntry {
   employee_name: string;
   document_type: 'id' | 'passport';
   document_number: string;
+  /** legacy checkbox flags (UNIFORM_ITEMS keys, or material NAMES on newer
+   *  entries) — kept so old records keep rendering; new records carry the
+   *  richer `line_items` snapshot (material, qty, size) */
   items: Record<string, boolean>;
+  /** issued material LINES (snapshot: survives renames / deletes of the
+   *  catalog entry) — [] on legacy records that predate the catalog */
+  line_items: UniformLineItem[];
   site_name: string | null;
   team_leader_name: string | null;
   is_renewal: boolean;
@@ -337,6 +343,45 @@ export interface UniformEntry {
   is_hidden: boolean;
   created_at: string;
   renewal_date: string;
+}
+
+// ----------------------------------------------------------------------------
+// Uniform materials — the stock catalog the Uniform Registry issues from
+// ----------------------------------------------------------------------------
+/** One material of the uniform store (uniforms, shoes, safety gear, …):
+ *  how many units are in stock and whether a SIZE must be recorded when it
+ *  is issued (shoes / uniforms). */
+export interface UniformMaterial {
+  id: string;
+  name: string;
+  /** true → issuing this material asks for a size (e.g. 42, L, XL) */
+  needs_size: boolean;
+  /** units currently in stock (decremented on every issue, restored on delete) */
+  quantity_available: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Add / edit payload — save_uniform_material RPC. */
+export interface UniformMaterialInput {
+  /** present → edit an existing material; absent → add a new one */
+  id?: string;
+  name: string;
+  needs_size?: boolean;
+  quantity_available: number;
+  is_active?: boolean;
+}
+
+/** One issued material line on a uniform entry (SNAPSHOT — survives renames
+ *  / deletes of the catalog entry, so every token stays readable). */
+export interface UniformLineItem {
+  material_id: string;
+  material_name: string;
+  /** how many units were issued */
+  qty: number;
+  /** size recorded at issue time (shoes / uniforms) — null when not needed */
+  size: string | null;
 }
 
 // ============================================================================
@@ -542,6 +587,8 @@ export interface UniformEntryInput {
   document_type: 'id' | 'passport';
   document_number: string;
   items: Record<string, boolean>;
+  /** issued material lines (stock is decremented per line) */
+  line_items: UniformLineItem[];
   site_name: string | null;
   team_leader_name: string | null;
   created_at: string; // ISO or YYYY-MM-DD
@@ -555,6 +602,8 @@ export interface UniformEntryUpdate {
   document_type: 'id' | 'passport';
   document_number: string;
   items: Record<string, boolean>;
+  /** issued material lines — stock deltas are applied against the old lines */
+  line_items: UniformLineItem[];
   site_name: string | null;
   team_leader_name: string | null;
   created_at: string;
@@ -646,6 +695,9 @@ export interface SiteSettings {
   ai_model: string;
   /** masked view of the stored API key (never the raw key), '' when unset */
   ai_api_key_masked: string;
+  /** how many MONTHS a uniform / material issue lasts before the Uniform
+   *  Registry's Renewal column flags it (default 6, super-admin editable) */
+  uniform_renewal_months: number;
   updated_at: string | null;
   updated_by_name: string | null;
 }
@@ -663,6 +715,8 @@ export interface SiteSettingsInput {
   ai_base_url?: string;
   ai_model?: string;
   ai_api_key?: string;
+  /** uniform / material renewal duration in months (1–60) */
+  uniform_renewal_months?: number;
 }
 
 /** Fallback when no settings row exists yet (fresh DB / RPC failure). */
@@ -676,6 +730,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   ai_base_url: 'https://api.openai.com/v1',
   ai_model: 'gpt-4o-mini',
   ai_api_key_masked: '',
+  uniform_renewal_months: 6,
   updated_at: null,
   updated_by_name: null,
 };
@@ -1088,6 +1143,7 @@ export type RealtimeTable =
   | 'leave_request'
   | 'cancellation_request'
   | 'uniform_registry'
+  | 'uniform_material'
   | 'medicine'
   | 'medicine_record'
   | 'site_transfer'

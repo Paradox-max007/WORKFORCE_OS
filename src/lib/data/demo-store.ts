@@ -251,6 +251,39 @@ export const defaultMedicines = (): DemoMedicine[] => {
   ];
 };
 
+/** Default materials stock — what every demo starts with (also used to HEAL
+ * older localStorage databases that predate the material catalog, so
+ * existing demo users can issue from stock immediately). Uniforms and shoes
+ * need a size at issue time. */
+export const defaultUniformMaterials = (): DemoUniformMaterial[] => {
+  const t = nowISO();
+  const mk = (name: string, needsSize: boolean, qty: number): DemoUniformMaterial => ({
+    id: uid(), name, needs_size: needsSize, quantity_available: qty,
+    is_active: true, created_at: t, updated_at: t,
+  });
+  return [
+    mk('Uniform', true, 50),
+    mk('Shoes', true, 50),
+    mk('Helmet', false, 50),
+    mk('Bottle', false, 50),
+    mk('Safety Jacket', false, 50),
+    mk('Mattress', false, 50),
+    mk('Pillow', false, 50),
+  ];
+};
+
+/** One material of the uniform store (mirrors the uniform_material table). */
+export interface DemoUniformMaterial {
+  id: string;
+  name: string;
+  /** true → issuing this material records a SIZE (shoes / uniforms) */
+  needs_size: boolean;
+  quantity_available: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DemoDB {
   version: number;
   profiles: DemoProfile[];
@@ -289,6 +322,9 @@ export interface DemoDB {
   // the dispensary stock + every dispense record
   medicines: DemoMedicine[];
   medicineRecords: DemoMedicineRecord[];
+  // uniform materials — the stock catalog the Uniform Registry issues from
+  // (mirrors the uniform_material table, 20261127b)
+  uniformMaterials: DemoUniformMaterial[];
   // manpower companies (own table — the Add Employee company dropdown)
   companies: Company[];
   // payroll card types (own table — Lulu Card, C3 Card, …)
@@ -416,6 +452,7 @@ function seedDB(): DemoDB {
     advanceRecords: [],
     medicines: defaultMedicines(),
     medicineRecords: [],
+    uniformMaterials: defaultUniformMaterials(),
     companies: [],
     cardTypes: [],
     employeeNotes: [],
@@ -436,6 +473,7 @@ function seedDB(): DemoDB {
       ai_base_url: DEFAULT_SITE_SETTINGS.ai_base_url,
       ai_model: DEFAULT_SITE_SETTINGS.ai_model,
       ai_api_key: '',
+      uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
       updated_at: null,
       updated_by_name: null,
     },
@@ -899,6 +937,7 @@ function seedDB(): DemoDB {
     return {
       id: uid(), uniform_id: n, token_number: n, employee_id: e.id, employee_name: e.full_name,
       document_type: docType, document_number: docNum, items,
+      line_items: [],
       site_name: siteName, team_leader_name: leaderName,
       is_renewal: false, previous_token_id: null, is_deleted: false, is_hidden: false,
       created_at: createdISO,
@@ -1017,6 +1056,7 @@ function loadDB(): DemoDB {
             ai_base_url: DEFAULT_SITE_SETTINGS.ai_base_url,
             ai_model: DEFAULT_SITE_SETTINGS.ai_model,
             ai_api_key: '',
+            uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
             updated_at: null,
             updated_by_name: null,
           };
@@ -1050,6 +1090,17 @@ function loadDB(): DemoDB {
         // to the default basic-medicines list and the records to []
         if (!parsed.medicines) parsed.medicines = defaultMedicines();
         if (!parsed.medicineRecords) parsed.medicineRecords = [];
+        // uniform material catalog shipped without a version bump — heal the
+        // stock to the default materials; older uniform entries keep their
+        // legacy items flags (line_items heals to [])
+        if (!parsed.uniformMaterials) parsed.uniformMaterials = defaultUniformMaterials();
+        parsed.uniforms?.forEach((u) => {
+          if (u.line_items === undefined) u.line_items = [];
+        });
+        // uniform renewal duration shipped without a version bump — heal to 6
+        if (parsed.siteSettings && parsed.siteSettings.uniform_renewal_months === undefined) {
+          parsed.siteSettings.uniform_renewal_months = DEFAULT_SITE_SETTINGS.uniform_renewal_months;
+        }
         // branch-owned trades shipped without a version bump — trades saved
         // before branches owned trades become the org-wide (shared) book
         parsed.trades?.forEach((t) => {

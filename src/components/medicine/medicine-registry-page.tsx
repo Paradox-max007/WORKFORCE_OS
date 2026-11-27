@@ -10,6 +10,11 @@
 //               Paid / Unpaid → coming-salary / Recovered status); click a row
 //               to open the full medicine record
 //
+// BRANCH DISTINCTION — super admins pick the branch ("All branches" shows
+// every branch's records, plus a "No branch" view for idle employees);
+// normal admins are locked to their GRANTED branches (that is all the data
+// they ever see); the stock itself stays org-wide.
+//
 // DISPENSE flow (the primary action):
 //   search the employee → pick one → add as many medicine LINES as needed
 //   (each shows the available quantity + the rate; the amount is computed
@@ -23,7 +28,7 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Banknote, CircleCheck, Eye, History, Loader2, MapPin, PackagePlus, Pencil, Pill,
+  Banknote, CircleCheck, Eye, GitBranch, History, Loader2, MapPin, PackagePlus, Pencil, Pill,
   Plus, RefreshCw, Search, Trash2, X, Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -60,6 +65,8 @@ import type {
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
 const LOW_STOCK = 20;
+/** dropdown value: records of employees with no site (no branch) */
+const NO_BRANCH = '__none__';
 
 export function MedicineRegistryPage() {
   const version = useRealtimeVersion(['medicine', 'medicine_record', 'employee', 'site', 'payroll_period', 'payroll_employee']);
@@ -69,6 +76,10 @@ export function MedicineRegistryPage() {
   const [records, setRecords] = useState<MedicineRecordVM[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeVM[] | null>(null);
   const [tab, setTab] = useState<'stock' | 'records'>('stock');
+
+  // ---- branch distinction (super-admin dropdown; normal admins stay locked
+  // to their granted branches) ------------------------------------------------
+  const [branchFilter, setBranchFilter] = useState<string>('all');
 
   // ---- stock tab -------------------------------------------------------------
   const [stockSearch, setStockSearch] = useState('');
@@ -131,11 +142,56 @@ export function MedicineRegistryPage() {
     [employees, scope],
   );
 
-  // ---- stats -------------------------------------------------------------
+  // ---- branch scope: a record's branch = the owner branch of the employee's
+  // current site (the record carries the site name) -------------------------
+  const branchIdOfSiteName = useMemo(() => {
+    const m = new Map<string, string | null>();
+    (scope.sites ?? []).forEach((s) => m.set(s.name, s.branch_id ?? null));
+    return m;
+  }, [scope.sites]);
+
+  // a selected branch that vanished (deleted / access revoked) falls back to All
+  const effectiveBranchFilter = branchFilter !== 'all' && branchFilter !== NO_BRANCH
+    && !scope.branches.some((b) => b.id === branchFilter)
+    ? 'all'
+    : branchFilter;
+
+  const selectedBranchName = !scope.isSuperAdmin || effectiveBranchFilter === 'all'
+    ? null
+    : effectiveBranchFilter === NO_BRANCH
+      ? 'No branch (idle)'
+      : scope.branches.find((b) => b.id === effectiveBranchFilter)?.name ?? null;
+
+  /** branch-scoped records: super admins follow their dropdown (All branches
+   *  = every branch's details), all-branches grantees see everything, and
+   *  every other normal admin only ever sees their granted branches'
+   *  employees (+ directly assigned sites); idle employees (no site) belong
+   *  to no branch and stay out of normal admins' views */
+  const scopedRecords = useMemo(() => {
+    if (!records) return null;
+    if (scope.viewAllEmployees) {
+      // all-branches grantees have no dropdown — they see everything;
+      // super admins narrow with theirs
+      if (!scope.isSuperAdmin || effectiveBranchFilter === 'all') return records;
+      return records.filter((r) => {
+        const b = r.site_name ? branchIdOfSiteName.get(r.site_name) ?? null : null;
+        return effectiveBranchFilter === NO_BRANCH ? b === null : b === effectiveBranchFilter;
+      });
+    }
+    return records.filter((r) => {
+      if (!r.site_name) return false; // idle → belongs to no branch
+      const site = (scope.sites ?? []).find((s) => s.name === r.site_name);
+      if (!site) return false;
+      if (!scope.effectiveSiteIds) return true; // unrestricted grant
+      return scope.effectiveSiteIds.has(site.id);
+    });
+  }, [records, scope, branchIdOfSiteName, effectiveBranchFilter]);
+
+  // ---- stats (follow the branch view: All branches = everything) -------------
   const now = new Date();
   const monthStartIso = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
   const stats = useMemo(() => {
-    const recs = records ?? [];
+    const recs = scopedRecords ?? [];
     const pending = recs.filter((r) => !r.paid && !r.cleared);
     return {
       medicines: activeMeds.length,
@@ -144,7 +200,7 @@ export function MedicineRegistryPage() {
       pendingAmount: pending.reduce((n, r) => n + r.total_amount, 0),
       pendingCount: pending.length,
     };
-  }, [records, activeMeds, monthStartIso]);
+  }, [scopedRecords, activeMeds, monthStartIso]);
 
   // ---- stock tab: filtered rows -------------------------------------------------------------
   const filteredMeds = useMemo(() => {
@@ -155,15 +211,15 @@ export function MedicineRegistryPage() {
 
   // ---- records tab: filtered rows -------------------------------------------------------------
   const filteredRecords = useMemo(() => {
-    if (!records) return null;
+    if (!scopedRecords) return null;
     const q = recSearch.trim().toLowerCase();
-    return records.filter((r) => {
+    return scopedRecords.filter((r) => {
       if (recStatusFilter === 'unpaid' && (r.paid || r.cleared)) return false;
       if (recStatusFilter === 'paid' && !r.paid) return false;
       if (!q) return true;
       return `${r.employee_name} ${r.employee_code} ${r.site_name ?? ''} ${medicineItemsText(r.items)}`.toLowerCase().includes(q);
     });
-  }, [records, recSearch, recStatusFilter]);
+  }, [scopedRecords, recSearch, recStatusFilter]);
 
   // ---- add / edit medicine -------------------------------------------------------------
   const openMedDialog = (med: Medicine | null) => {
@@ -345,15 +401,15 @@ export function MedicineRegistryPage() {
         }
       />
 
-      {/* ---- stats ---- */}
+      {/* ---- stats (follow the branch view) ---- */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Medicines in stock" value={stats.medicines} icon={<Pill size={18} />} tone="brand" hint={`${stats.stockUnits} units available`} />
-        <StatCard label="Dispensed this month" value={stats.thisMonth} icon={<History size={18} />} tone="cyan" hint={MONTH_NAMES[now.getMonth()]} />
+        <StatCard label="Dispensed this month" value={stats.thisMonth} icon={<History size={18} />} tone="cyan" hint={selectedBranchName ?? MONTH_NAMES[now.getMonth()]} />
         <StatCard label="Unpaid (→ salary)" value={stats.pendingCount} icon={<Banknote size={18} />} tone="amber" hint={`${fmtMedMoney(stats.pendingAmount)} pending deduction`} />
         <StatCard label="Stock value" value={Math.round((medicines ?? []).filter((m) => m.is_active).reduce((n, m) => n + m.rate_per_tablet * m.quantity_available, 0) * 100) / 100} decimals={2} icon={<PackagePlus size={18} />} tone="emerald" hint="rate × quantity, all medicines" />
       </div>
 
-      {/* ---- tabs ---- */}
+      {/* ---- tabs + branch distinction + tab controls ---- */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={tab} onValueChange={(v) => setTab(v as 'stock' | 'records')}>
           <TabsList>
@@ -370,7 +426,34 @@ export function MedicineRegistryPage() {
             </TabsTrigger>
           </TabsList>
         </Tabs>
-        {tab === 'stock' ? (
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          {/* BRANCH DISTINCTION — super admin only: All branches + every
+              branch + the no-branch (idle) view; normal admins stay locked
+              to their granted branches without a dropdown */}
+          {scope.isSuperAdmin && (
+            <Select value={effectiveBranchFilter} onValueChange={setBranchFilter}>
+              <SelectTrigger
+                className="h-10 w-full sm:w-48"
+                aria-label="Filter records by branch"
+                title="Branch distinction — All branches shows every branch's records"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <GitBranch size={14} className="shrink-0 text-brand" />
+                  <SelectValue />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {scope.branches.map((b) => (
+                  <SelectItem key={b.id} value={b.id}>
+                    {b.name}{!b.is_active ? ' (inactive)' : ''}
+                  </SelectItem>
+                ))}
+                <SelectItem value={NO_BRANCH}>No branch (idle)</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+          {tab === 'stock' ? (
           <div className="relative w-full sm:max-w-xs">
             <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input value={stockSearch} onChange={(e) => setStockSearch(e.target.value)} placeholder="Search medicines…" className="h-10 pl-9 pr-9" />
@@ -403,6 +486,7 @@ export function MedicineRegistryPage() {
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* ---- STOCK tab ---- */}
@@ -496,10 +580,12 @@ export function MedicineRegistryPage() {
         loading ? <SkeletonRows rows={5} /> : (filteredRecords?.length ?? 0) === 0 ? (
           <EmptyState
             icon={<History size={22} />}
-            title={recSearch || recStatusFilter !== 'all' ? 'No matching records' : 'No medicines dispensed yet'}
+            title={recSearch || recStatusFilter !== 'all' || (scope.isSuperAdmin && effectiveBranchFilter !== 'all') ? 'No matching records' : 'No medicines dispensed yet'}
             description={recSearch || recStatusFilter !== 'all'
               ? 'Try a different search or status filter.'
-              : 'Use "Dispense Medicine" to record what an employee takes — paid at the counter, or deducted from the coming salary.'}
+              : selectedBranchName
+                ? `No dispense records for ${selectedBranchName} yet — switch back to All branches to see the rest.`
+                : 'Use "Dispense Medicine" to record what an employee takes — paid at the counter, or deducted from the coming salary.'}
             action={<Button className="gap-2" onClick={openDispense}><Pill size={15} /> Dispense Medicine</Button>}
           />
         ) : (

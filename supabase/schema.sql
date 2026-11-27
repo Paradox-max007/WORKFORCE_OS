@@ -246,7 +246,8 @@ create table if not exists public.cancellation_request (
   created_at   timestamptz not null default now()
 );
 
--- Uniform registry (6-month renewal cycle)
+-- Uniform registry (renewal cycle length is super-admin configurable —
+-- site_settings.uniform_renewal_months, default 6 months; see 20261127b)
 create table if not exists public.uniform_registry (
   id                uuid primary key default gen_random_uuid(),
   uniform_id        int not null unique,
@@ -256,6 +257,8 @@ create table if not exists public.uniform_registry (
   document_type     text not null check (document_type in ('id','passport')),
   document_number   text not null,
   items             jsonb not null default '{}',
+  -- issued material LINES (snapshots: material_id, material_name, qty, size)
+  line_items        jsonb not null default '[]',
   site_name         text,
   team_leader_name  text,
   is_renewal        boolean not null default false,
@@ -265,6 +268,37 @@ create table if not exists public.uniform_registry (
   created_at        timestamptz not null default now(),
   renewal_date      timestamptz not null default (now() + interval '6 months')
 );
+
+-- Uniform materials — the stock catalog the Uniform Registry issues from
+-- (name, size-required flag, quantity available, active switch). Uniforms
+-- and shoes ship with needs_size = true. (20261127b)
+create table if not exists public.uniform_material (
+  id                 uuid primary key default gen_random_uuid(),
+  name               text not null,
+  needs_size         boolean not null default false,
+  quantity_available int not null default 0 check (quantity_available >= 0),
+  is_active          boolean not null default true,
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+create index if not exists idx_uniform_material_name on public.uniform_material(name);
+
+alter table public.uniform_material enable row level security;
+drop policy if exists uniform_material_select on public.uniform_material;
+create policy uniform_material_select on public.uniform_material
+  for select using (public.is_staff());
+
+insert into public.uniform_material (name, needs_size, quantity_available, is_active)
+select * from (values
+  ('Uniform',       true,  50),
+  ('Shoes',         true,  50),
+  ('Helmet',        false, 50),
+  ('Bottle',        false, 50),
+  ('Safety Jacket', false, 50),
+  ('Mattress',      false, 50),
+  ('Pillow',        false, 50)
+) as seed(name, needs_size, qty)
+where not exists (select 1 from public.uniform_material);
 
 -- ============================================================================
 -- 2. INDEXES
@@ -1814,16 +1848,17 @@ begin
 end; $$;
 
 -- ============================================================================
--- 13. UNIFORM REGISTRY RPCs
+-- 13. UNIFORM REGISTRY RPCs (+ material catalog, 20261127b)
 -- ============================================================================
 
 create or replace function public.create_uniform_entry(
   p_employee_id uuid, p_document_type text, p_document_number text, p_items jsonb,
   p_site_name text default null, p_team_leader_name text default null,
   p_created_at timestamptz default now(), p_token_number int default null,
-  p_is_renewal boolean default false, p_previous_token_id int default null
+  p_is_renewal boolean default false, p_previous_token_id int default null,
+  p_line_items jsonb default '[]'::jsonb
 )
-returns public.uniform_registry language plpgsql
+returns public.uniform_registry language plpgsql volatile
 security definer set search_path = public
 as $$
 declare
@@ -1831,9 +1866,15 @@ declare
   emp public.employee;
   v_uniform_id int;
   v_token int;
+  v_months int;
   -- tolerate double-encoded payloads (see create_employee)
   v_items jsonb := case when jsonb_typeof(p_items) = 'string'
                         then (p_items #>> '{}')::jsonb else p_items end;
+  v_lines jsonb := case when jsonb_typeof(p_line_items) = 'string'
+                        then (p_line_items #>> '{}')::jsonb else p_line_items end;
+  line jsonb;
+  v_mat public.uniform_material;
+  v_qty int;
 begin
   if not public.has_menu_permission('uniform_registry') and not public.has_menu_permission('employees') then
     raise exception 'Access denied';
@@ -1842,6 +1883,31 @@ begin
   select * into emp from public.employee where id = p_employee_id;
   if emp.id is null then raise exception 'Employee not found'; end if;
 
+  -- validate every issued line BEFORE touching the stock
+  if v_lines is not null and jsonb_typeof(v_lines) = 'array' then
+    for line in select * from jsonb_array_elements(v_lines) loop
+      v_qty := (line->>'qty')::int;
+      if v_qty is null or v_qty < 1 then
+        raise exception 'Quantity must be at least 1 for %', coalesce(line->>'material_name', 'every material');
+      end if;
+      select * into v_mat from public.uniform_material where id = (line->>'material_id')::uuid;
+      if v_mat.id is null or not v_mat.is_active then
+        raise exception 'Material "%" not found or inactive', coalesce(line->>'material_name', line->>'material_id');
+      end if;
+      if v_qty > v_mat.quantity_available then
+        raise exception 'Only % × % left in stock', v_mat.quantity_available, v_mat.name;
+      end if;
+    end loop;
+  else
+    v_lines := '[]'::jsonb;
+  end if;
+
+  -- derive the legacy items record from the lines (material name → true)
+  if jsonb_array_length(v_lines) > 0 then
+    select jsonb_object_agg(l->>'material_name', 'true'::jsonb) into v_items
+    from jsonb_array_elements(v_lines) l;
+  end if;
+
   select coalesce(max(uniform_id),0) + 1 into v_uniform_id from public.uniform_registry;
   select coalesce(max(token_number),0) + 1 into v_token from public.uniform_registry;
   if p_token_number is not null and p_token_number > 0 then v_token := p_token_number; end if;
@@ -1849,43 +1915,113 @@ begin
     v_uniform_id := v_uniform_id + 1;
   end if;
 
+  -- renewal duration: super-admin configurable (site_settings), default 6
+  select coalesce(max(uniform_renewal_months), 6) into v_months from public.site_settings where id = 1;
+
   insert into public.uniform_registry
     (uniform_id, token_number, employee_id, employee_name, document_type, document_number,
-     items, site_name, team_leader_name, is_renewal, previous_token_id, created_at, renewal_date)
+     items, line_items, site_name, team_leader_name, is_renewal, previous_token_id,
+     created_at, renewal_date)
   values
     (v_uniform_id, v_token, p_employee_id, emp.full_name, p_document_type, p_document_number,
-     v_items, nullif(p_site_name,''), nullif(p_team_leader_name,''), p_is_renewal, p_previous_token_id,
-     p_created_at, p_created_at + interval '6 months')
+     coalesce(v_items, '{}'::jsonb), v_lines, nullif(p_site_name,''), nullif(p_team_leader_name,''),
+     p_is_renewal, p_previous_token_id, p_created_at, p_created_at + make_interval(months => v_months))
   returning * into result;
+
+  -- decrement the stock per line
+  for line in select * from jsonb_array_elements(v_lines) loop
+    update public.uniform_material set
+      quantity_available = quantity_available - (line->>'qty')::int,
+      updated_at = now()
+    where id = (line->>'material_id')::uuid;
+  end loop;
+
   return result;
 end; $$;
 
 create or replace function public.update_uniform_entry(
   p_id uuid, p_token_number int, p_document_type text, p_document_number text,
   p_items jsonb, p_site_name text default null, p_team_leader_name text default null,
-  p_created_at timestamptz default now()
+  p_created_at timestamptz default now(),
+  p_line_items jsonb default null
 )
-returns public.uniform_registry language plpgsql
+returns public.uniform_registry language plpgsql volatile
 security definer set search_path = public
 as $$
-declare result public.uniform_registry;
--- tolerate double-encoded payloads (see create_employee)
-declare v_items jsonb := case when jsonb_typeof(p_items) = 'string'
-                               then (p_items #>> '{}')::jsonb else p_items end;
+declare
+  result public.uniform_registry;
+  old_row public.uniform_registry;
+  v_months int;
+  v_items jsonb := case when jsonb_typeof(p_items) = 'string'
+                        then (p_items #>> '{}')::jsonb else p_items end;
+  v_lines jsonb := case when jsonb_typeof(p_line_items) = 'string'
+                        then (p_line_items #>> '{}')::jsonb else p_line_items end;
+  line jsonb;
+  v_mat public.uniform_material;
+  v_qty int;
 begin
   if not public.has_menu_permission('uniform_registry') and not public.has_menu_permission('employees') then
     raise exception 'Access denied';
   end if;
   if p_document_type not in ('id','passport') then raise exception 'Invalid document type'; end if;
+
+  select * into old_row from public.uniform_registry
+  where id = p_id and not is_deleted and not is_hidden;
+  if old_row.id is null then raise exception 'Entry not found'; end if;
+
+  select coalesce(max(uniform_renewal_months), 6) into v_months from public.site_settings where id = 1;
+
+  if v_lines is not null and jsonb_typeof(v_lines) = 'array' then
+    -- (a) give the old lines back to the stock
+    if jsonb_typeof(old_row.line_items) = 'array' then
+      for line in select * from jsonb_array_elements(old_row.line_items) loop
+        update public.uniform_material set
+          quantity_available = quantity_available + coalesce((line->>'qty')::int, 0),
+          updated_at = now()
+        where id = (line->>'material_id')::uuid;
+      end loop;
+    end if;
+
+    -- (b) validate the new lines against the RESTORED stock
+    for line in select * from jsonb_array_elements(v_lines) loop
+      v_qty := (line->>'qty')::int;
+      if v_qty is null or v_qty < 1 then
+        raise exception 'Quantity must be at least 1 for %', coalesce(line->>'material_name', 'every material');
+      end if;
+      select * into v_mat from public.uniform_material where id = (line->>'material_id')::uuid;
+      if v_mat.id is null or not v_mat.is_active then
+        raise exception 'Material "%" not found or inactive', coalesce(line->>'material_name', line->>'material_id');
+      end if;
+      if v_qty > v_mat.quantity_available then
+        raise exception 'Only % × % left in stock', v_mat.quantity_available, v_mat.name;
+      end if;
+    end loop;
+
+    -- (c) derive the legacy flags + deduct the new lines
+    select jsonb_object_agg(l->>'material_name', 'true'::jsonb) into v_items
+    from jsonb_array_elements(v_lines) l;
+    for line in select * from jsonb_array_elements(v_lines) loop
+      update public.uniform_material set
+        quantity_available = quantity_available - (line->>'qty')::int,
+        updated_at = now()
+      where id = (line->>'material_id')::uuid;
+    end loop;
+  else
+    -- no lines supplied → keep the stored lines and flags untouched
+    v_lines := old_row.line_items;
+    v_items := coalesce(v_items, old_row.items);
+  end if;
+
   update public.uniform_registry set
     token_number = p_token_number,
     document_type = p_document_type,
     document_number = p_document_number,
-    items = v_items,
+    items = coalesce(v_items, '{}'::jsonb),
+    line_items = coalesce(v_lines, '[]'::jsonb),
     site_name = nullif(p_site_name,''),
     team_leader_name = nullif(p_team_leader_name,''),
     created_at = p_created_at,
-    renewal_date = p_created_at + interval '6 months'
+    renewal_date = p_created_at + make_interval(months => v_months)
   where id = p_id and not is_deleted and not is_hidden
   returning * into result;
   if result.id is null then raise exception 'Entry not found'; end if;
@@ -1893,14 +2029,93 @@ begin
 end; $$;
 
 create or replace function public.delete_uniform_entry(p_id uuid)
-returns void language plpgsql
+returns void language plpgsql volatile
 security definer set search_path = public
 as $$
+declare
+  old_row public.uniform_registry;
+  line jsonb;
 begin
   if not public.has_menu_permission('uniform_registry') and not public.has_menu_permission('employees') then
     raise exception 'Access denied';
   end if;
+  select * into old_row from public.uniform_registry
+  where id = p_id and not is_deleted and not is_hidden;
+  if old_row.id is null then return; end if;
+
+  -- the issue is annulled → the units go back to the stock
+  if jsonb_typeof(old_row.line_items) = 'array' then
+    for line in select * from jsonb_array_elements(old_row.line_items) loop
+      update public.uniform_material set
+        quantity_available = quantity_available + coalesce((line->>'qty')::int, 0),
+        updated_at = now()
+      where id = (line->>'material_id')::uuid;
+    end loop;
+  end if;
+
   update public.uniform_registry set is_deleted = true where id = p_id and not is_deleted;
+end; $$;
+
+-- Uniform material catalog — add / edit / delete (20261127b)
+create or replace function public.save_uniform_material(p_payload jsonb)
+returns public.uniform_material language plpgsql volatile
+security definer set search_path = public
+as $$
+declare
+  v_id uuid := nullif(p_payload->>'id', '')::uuid;
+  v_name text := btrim(coalesce(p_payload->>'name', ''));
+  v_size boolean := nullif(p_payload->>'needs_size', '')::boolean;
+  v_qty int := (p_payload->>'quantity_available')::int;
+  v_active boolean := nullif(p_payload->>'is_active', '')::boolean;
+  v_mat public.uniform_material;
+begin
+  if not public.has_menu_permission('uniform_registry')
+     and not public.has_menu_permission('employees') then
+    raise exception 'Access denied';
+  end if;
+  if v_name is null or length(v_name) = 0 then
+    raise exception 'Material name is required';
+  end if;
+  if v_qty is null or v_qty < 0 then
+    raise exception 'Quantity available must be 0 or more';
+  end if;
+  if exists (select 1 from public.uniform_material
+             where lower(name) = lower(v_name) and id is distinct from v_id) then
+    raise exception '"%" already exists in the materials list', v_name;
+  end if;
+
+  if v_id is not null then
+    update public.uniform_material set
+      name = v_name,
+      needs_size = coalesce(v_size, public.uniform_material.needs_size),
+      quantity_available = v_qty,
+      is_active = coalesce(v_active, public.uniform_material.is_active),
+      updated_at = now()
+    where id = v_id
+    returning * into v_mat;
+    if v_mat.id is null then raise exception 'Material not found'; end if;
+    return v_mat;
+  end if;
+
+  insert into public.uniform_material (name, needs_size, quantity_available, is_active)
+  values (v_name, coalesce(v_size, false), v_qty, coalesce(v_active, true))
+  returning * into v_mat;
+  return v_mat;
+end; $$;
+
+create or replace function public.delete_uniform_material(p_id uuid)
+returns void language plpgsql volatile
+security definer set search_path = public
+as $$
+begin
+  if not public.has_menu_permission('uniform_registry')
+     and not public.has_menu_permission('employees') then
+    raise exception 'Access denied';
+  end if;
+  if not exists (select 1 from public.uniform_material where id = p_id) then
+    raise exception 'Material not found';
+  end if;
+  delete from public.uniform_material where id = p_id;
 end; $$;
 
 -- ============================================================================
@@ -1925,6 +2140,7 @@ begin
   alter publication supabase_realtime add table public.leave_request;
   alter publication supabase_realtime add table public.cancellation_request;
   alter publication supabase_realtime add table public.uniform_registry;
+  alter publication supabase_realtime add table public.uniform_material;
   alter publication supabase_realtime add table public.site_transfer;
 exception
   when duplicate_object then null; -- already in publication
@@ -1935,12 +2151,15 @@ end $$;
 -- UPDATE/DELETE postgres_changes events. These tables are UPDATED by core
 -- flows that open pages watch live (update_employee moves an employee in the
 -- attendance Add Employee flow, medicine stock decrements on dispense,
--- medicine_record mark-paid / delete, payroll_employee deduction folds), so
--- they must stream their UPDATEs too. (20261127)
+-- medicine_record mark-paid / delete, payroll_employee deduction folds,
+-- uniform_material stock changes on issue / restore), so they must stream
+-- their UPDATEs too. (20261127 / 20261127b)
 alter table public.employee         replica identity full;
 alter table public.medicine         replica identity full;
 alter table public.medicine_record  replica identity full;
 alter table public.payroll_employee replica identity full;
+alter table public.uniform_registry replica identity full;
+alter table public.uniform_material replica identity full;
 
 -- ============================================================================
 -- 15. FUNCTION GRANTS (final pass)
@@ -2166,6 +2385,35 @@ values (1, 2, 25)
 on conflict (id) do nothing;
 
 alter table public.deduction_settings enable row level security;
+
+-- Org-wide site settings singleton (20261114 + 20261115 logo + 20261127b
+-- uniform renewal months) — all access flows through the security-definer
+-- RPCs (see the 20261114 / 20261115 / 20261127b migrations).
+create table if not exists public.site_settings (
+  id           int primary key default 1 check (id = 1),
+  -- display name of the project (sidebar, browser title, auth screens)
+  project_name text not null default 'PULSE Workforce',
+  -- legal company name printed on the attendance paper
+  company_name text not null default 'PULSE WORKFORCE OS LLC.',
+  -- custom company logo (data: or https: URL — null = the default PULSE mark)
+  logo_url     text,
+  -- org-wide look
+  theme        text not null default 'dark' check (theme in ('dark', 'light')),
+  accent       text not null default 'violet' check (accent in ('violet', 'emerald', 'amber', 'rose')),
+  -- AI assistant connection (OpenAI-compatible endpoint)
+  ai_enabled   boolean not null default false,
+  ai_base_url  text not null default 'https://api.openai.com/v1',
+  ai_model     text not null default 'gpt-4o-mini',
+  ai_api_key   text not null default '',
+  -- how many MONTHS a uniform / material issue lasts before renewal
+  uniform_renewal_months int not null default 6 check (uniform_renewal_months between 1 and 60),
+  updated_at   timestamptz,
+  updated_by   uuid
+);
+
+insert into public.site_settings (id) values (1) on conflict (id) do nothing;
+
+alter table public.site_settings enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- 2. NON-OVERLAP GUARDS (triggers — no extension required)

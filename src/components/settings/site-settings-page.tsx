@@ -35,6 +35,7 @@ import { Switch } from '@/components/ui/switch';
 import { dataApi, isDemoMode } from '@/lib/data';
 import { db as demoDb } from '@/lib/data/demo-store';
 import { aiProxyHeaders } from '@/lib/ai/client';
+import { assertSafeUpload } from '@/lib/file-guard';
 import { BOT_TITLE, buildAiKnowledgeBase } from '@/lib/ai/knowledge';
 import { resolveAiScope } from '@/lib/ai/scope';
 import type { AccentColor, SiteSettings, ThemeMode } from '@/lib/types';
@@ -231,6 +232,8 @@ export function SiteSettingsPage() {
     if (!file) return;
     setLogoBusy(true);
     try {
+      // virus / malware screening — the content must be a real image
+      await assertSafeUpload(file, { kind: 'image', maxBytes: 5 * 1024 * 1024 });
       const dataUrl = await fileToLogoDataUrl(file);
       setLogoUrl(dataUrl);
     } catch (e) {

@@ -7,7 +7,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Building2, Crown, Eye, FileSpreadsheet, GitBranch, Loader2, MapPin, Plus, RotateCcw, Search, Tent,
-  UserRound, UserX, X,
+  Upload, UserRound, UserX, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -16,6 +16,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { EmployeeBulkUploadDialog } from '@/components/employees/employee-bulk-upload-dialog';
 import { dataApi } from '@/lib/data';
 import { initials } from '@/lib/format';
 import { NATIONALITY_REGIONS, countriesByRegion } from '@/lib/nationality-groups';
@@ -62,6 +63,9 @@ export function EmployeePage() {
   // bringing an archived employee (cancelled or soft-deleted) back to the
   // active roster (super admin) — edit & delete live on the details page only
   const [restoreTarget, setRestoreTarget] = useState<EmployeeVM | null>(null);
+
+  // ---- bulk upload (Excel / CSV / JSON) -------------------------------------
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   // cross-page filter (e.g. dashboard "Idle" card)
   useEffect(() => {
@@ -163,6 +167,21 @@ export function EmployeePage() {
     const inRegion = region.countries.filter((c) => present.has(c));
     return inRegion.length > 0 ? inRegion : region.countries;
   }, [regionFilter, regionCountries, employees]);
+
+  // sites a bulk upload may assign — the SAME scope as the admin's Site
+  // filter (granted branches + directly assigned sites; null = unrestricted)
+  const bulkSites = useMemo(() => {
+    let list = activeSites;
+    if (effectiveSiteIds) list = list.filter((s) => effectiveSiteIds.has(s.id));
+    return list;
+  }, [activeSites, effectiveSiteIds]);
+
+  // manual Employee IDs in a bulk file must not collide with existing ones
+  // (cancelled employees keep their IDs reserved too)
+  const bulkCodes = useMemo(
+    () => [...(employees ?? []), ...(cancelledEmployees ?? [])].map((e) => e.employee_code.toLowerCase()),
+    [employees, cancelledEmployees],
+  );
 
   // filtering
   const filtered = useMemo(() => {
@@ -353,6 +372,15 @@ export function EmployeePage() {
             {exporting ? <Loader2 size={15} className="mr-1.5 animate-spin" /> : <FileSpreadsheet size={15} className="mr-1.5 text-emerald-600 dark:text-emerald-400" />}
             Export Excel
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => setBulkOpen(true)}
+            className="h-10 font-medium"
+            data-testid="bulk-upload-button"
+            title="Add many employees at once from an Excel, CSV or JSON file"
+          >
+            <Upload size={15} className="mr-1.5 text-brand" /> Bulk Upload
+          </Button>
           <Button onClick={openAdd} className="brand-gradient font-semibold text-white shadow-lg shadow-[var(--glow)] transition-transform active:scale-[0.98]">
             <Plus size={16} className="mr-1.5" /> Add Employee
           </Button>
@@ -477,7 +505,12 @@ export function EmployeePage() {
           }
           action={
             !search && statusFilter === 'all' ? (
-              <Button onClick={openAdd} variant="outline"><Plus size={15} className="mr-1.5" /> Add Employee</Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button onClick={openAdd} variant="outline"><Plus size={15} className="mr-1.5" /> Add Employee</Button>
+                <Button onClick={() => setBulkOpen(true)} variant="outline" data-testid="bulk-upload-button-empty">
+                  <Upload size={15} className="mr-1.5 text-brand" /> Bulk Upload
+                </Button>
+              </div>
             ) : undefined
           }
         />
@@ -716,6 +749,17 @@ export function EmployeePage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* ============ Bulk Upload (Excel / CSV / JSON) ============
+          Sites are pre-scoped to the admin's effective access; codes come
+          from the full roster so manual IDs can never collide. */}
+      <EmployeeBulkUploadDialog
+        open={bulkOpen}
+        onOpenChange={setBulkOpen}
+        sites={bulkSites}
+        camps={activeCamps}
+        existingCodes={bulkCodes}
+      />
 
     </div>
   );

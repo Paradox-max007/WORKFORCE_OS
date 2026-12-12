@@ -50,6 +50,7 @@ import {
   fortuneFirstSheetCsv, fortuneToXlsxBytes, parseToFortuneDoc,
 } from '@/lib/files/fortune-xlsx';
 import { cn } from '@/lib/utils';
+import { assertSafeUpload, fileExt } from '@/lib/file-guard';
 import { useAppStore } from '@/store/app-store';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -253,7 +254,6 @@ export function TimesheetEditorDialog({
     } finally {
       savingRef.current = false;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onSaved, phase, refreshBaseline]);
 
   const saveRef = useRef(save);
@@ -328,6 +328,16 @@ export function TimesheetEditorDialog({
   // ---- import (xlsx / xls / csv) — replaces the open workbook ----
   const importRef = useRef<HTMLInputElement>(null);
   const handleImportFile = async (file: File) => {
+    try {
+      // virus / macro screening — .xlsx gets the full OOXML inspection, legacy
+      // .xls is screened for VBA storage, .csv must be real text
+      const ext = fileExt(file.name);
+      const kind = ext === 'csv' ? 'csv' : 'excel';
+      await assertSafeUpload(file, { kind, maxBytes: 25 * 1024 * 1024, expectedExts: ['xlsx', 'xls', 'csv'] });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'The file did not pass the security scan.');
+      return;
+    }
     try {
       const buf = await file.arrayBuffer();
       const parsed = await parseToFortuneDoc(buf);

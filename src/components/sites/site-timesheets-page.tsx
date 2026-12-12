@@ -36,8 +36,9 @@ import {
 } from '@/components/ui/alert-dialog';
 import { EmptyState } from '@/components/shared/primitives';
 import { dataApi } from '@/lib/data';
+import { assertSafeUpload, fileExt } from '@/lib/file-guard';
 import {
-  deleteSiteDoc, downloadSiteDoc, isEditableTimesheet, listSiteDocs, monthLabel,
+  MAX_SITE_DOC_SIZE, deleteSiteDoc, downloadSiteDoc, isEditableTimesheet, listSiteDocs, monthLabel,
   monthsSince, siteDocUrl, TIME_CARD_ACCEPT, TIMESHEET_ACCEPT,
   uploadSiteDoc, type SiteDoc, type SiteDocKind,
 } from '@/lib/files/site-docs';
@@ -232,6 +233,13 @@ export function SiteTimesheetsPage() {
     setBusySlot(kind);
     setSlotError(null);
     try {
+      // virus / malware screening before the document goes anywhere
+      const ext = fileExt(file.name);
+      await assertSafeUpload(file, {
+        kind: ext === 'pdf' ? 'pdf' : ext === 'csv' ? 'csv' : ext === 'json' ? 'json' : 'excel',
+        maxBytes: MAX_SITE_DOC_SIZE,
+        expectedExts: ['pdf', 'xlsx', 'xls', 'csv', 'jpg', 'jpeg', 'png', 'webp'],
+      });
       await uploadSiteDoc(siteId, month, kind, file);
       await refreshDocs(siteId, months);
       toast.success(`${kind === 'time-card' ? 'Time card' : 'Timesheet'} uploaded for ${monthLabel(month)}`);

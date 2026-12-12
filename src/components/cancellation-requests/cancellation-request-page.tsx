@@ -36,8 +36,9 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { EmployeeDocViewer } from '@/components/employees/employee-doc-viewer';
 import { dataApi } from '@/lib/data';
+import { assertSafeUpload } from '@/lib/file-guard';
 import {
-  CANCELLATION_PAPER_ACCEPT, cancellationPaperUrl, getCancellationPaper,
+  CANCELLATION_PAPER_ACCEPT, MAX_CANCELLATION_PAPER_SIZE, cancellationPaperUrl, getCancellationPaper,
   uploadCancellationPaper, type CancellationPaper,
 } from '@/lib/files/cancellation-paper';
 import { fmtDate, initials } from '@/lib/format';
@@ -646,7 +647,21 @@ export function CancellationRequestPage() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = ''; // allow re-picking the same file
-              setAttachFile(f ?? null);
+              if (!f) { setAttachFile(null); return; }
+              // virus / malware screening before the paper is staged
+              void (async () => {
+                try {
+                  await assertSafeUpload(f, {
+                    kind: f.name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'image',
+                    maxBytes: MAX_CANCELLATION_PAPER_SIZE,
+                    expectedExts: ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+                  });
+                  setAttachFile(f);
+                } catch (err) {
+                  setAttachFile(null);
+                  toast.error(err instanceof Error ? err.message : 'The file did not pass the security scan');
+                }
+              })();
             }}
           />
           <button

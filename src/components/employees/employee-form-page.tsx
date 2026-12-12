@@ -31,9 +31,11 @@ import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { NationalitySelect } from '@/components/shared/nationality-select';
 import { PhoneInput } from '@/components/shared/phone-input';
+import { EmployeeBulkUploadDialog } from '@/components/employees/employee-bulk-upload-dialog';
 import { RatingStars } from '@/components/shared/primitives';
 import { EmployeeDocViewer } from '@/components/employees/employee-doc-viewer';
 import { aiProxyHeaders } from '@/lib/ai/client';
+import { assertSafeUpload } from '@/lib/file-guard';
 import { dataApi, isDemoMode } from '@/lib/data';
 import { db as demoDb } from '@/lib/data/demo-store';
 import {
@@ -508,6 +510,9 @@ export function EmployeeFormPage() {
 
   const settings = useSettingsStore((s) => s.settings);
 
+  // ---- bulk upload (Excel / CSV / JSON) — offered on the Add page ------
+  const [bulkOpen, setBulkOpen] = useState(false);
+
   // ---- load reference data (+ the employee being edited) ----------------------
   // Runs ONCE per mount: re-fetching on realtime changes would wipe the user's
   // in-progress form. The page remounts on every visit (view key changes), so
@@ -675,6 +680,20 @@ export function EmployeeFormPage() {
     return list;
   }, [activeSites, branchSel, effectiveSiteIds, sites, form.current_site_id, form.team_leader_site_id]);
 
+  // bulk upload scope — the same effective sites the manual form offers
+  // (granted branches + directly assigned sites for normal admins)
+  const bulkSites = useMemo(() => {
+    let list = activeSites;
+    if (effectiveSiteIds) list = list.filter((s) => effectiveSiteIds.has(s.id));
+    return list;
+  }, [activeSites, effectiveSiteIds]);
+
+  // manual Employee IDs in a bulk file must never collide with the roster
+  const bulkCodes = useMemo(
+    () => allEmployees.map((e) => e.employee_code.toLowerCase()),
+    [allEmployees],
+  );
+
   // ---- navigation ---------------------------------------------------------------
   const goBack = () => {
     if (returnTo === 'employee_details' && employeeId) navigateToEmployeeDetails(employeeId);
@@ -776,6 +795,13 @@ export function EmployeeFormPage() {
       return;
     }
     try {
+      // virus / malware screening — the content must match the image signature
+      await assertSafeUpload(file, { kind: 'image', maxBytes: 10 * 1024 * 1024, expectedExts: ['jpg', 'jpeg', 'png', 'webp'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'The file did not pass the security scan');
+      return;
+    }
+    try {
       const photo = await compressPhoto(file);
       setForm((f) => ({ ...f, photo }));
     } catch {
@@ -843,6 +869,18 @@ export function EmployeeFormPage() {
     }
     if (file.size > MAX_EMPLOYEE_DOC_SIZE) {
       toast.error(`File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB) — the limit is 15 MB`);
+      return;
+    }
+    // virus / malware screening — real signature verification + active-content
+    // checks (macro-free for Excel-style payloads, script-free PDFs, true images)
+    try {
+      await assertSafeUpload(file, {
+        kind: ext === 'pdf' ? 'pdf' : 'image',
+        maxBytes: MAX_EMPLOYEE_DOC_SIZE,
+        expectedExts: ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'The file did not pass the security scan');
       return;
     }
     // stage the file; applied to the encrypted vault on Save
@@ -1059,10 +1097,24 @@ export function EmployeeFormPage() {
             </p>
           </motion.div>
         </div>
-        <Button onClick={submit} disabled={saving || loading} className="brand-gradient font-semibold text-white shadow-lg shadow-[var(--glow)] transition-transform active:scale-[0.98]">
-          {saving ? <Loader2 size={16} className="mr-1.5 animate-spin" /> : <Save size={16} className="mr-1.5" />}
-          {isEdit ? 'Save Changes' : 'Create Employee'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* adding a whole crew at once? import an Excel / CSV / JSON file */}
+          {!isEdit && (
+            <Button
+              variant="outline"
+              onClick={() => setBulkOpen(true)}
+              disabled={loading}
+              data-testid="form-bulk-upload-button"
+              title="Add many employees at once from an Excel, CSV or JSON file"
+            >
+              <Upload size={15} className="mr-1.5 text-brand" /> Bulk Upload
+            </Button>
+          )}
+          <Button onClick={submit} disabled={saving || loading} className="brand-gradient font-semibold text-white shadow-lg shadow-[var(--glow)] transition-transform active:scale-[0.98]">
+            {saving ? <Loader2 size={16} className="mr-1.5 animate-spin" /> : <Save size={16} className="mr-1.5" />}
+            {isEdit ? 'Save Changes' : 'Create Employee'}
+          </Button>
+        </div>
       </div>
 
       {loading ? (
@@ -1659,6 +1711,15 @@ export function EmployeeFormPage() {
           onClose={closeDocPreview}
         />
       )}
+
+      {/* bulk import from Excel / CSV / JSON — the fast lane for whole crews */}
+      <EmployeeBulkUploadDialog
+        open={bulkOpen}
+        onOpenChange={setBulkOpen}
+        sites={bulkSites}
+        camps={activeCamps}
+        existingCodes={bulkCodes}
+      />
     </div>
   );
 }

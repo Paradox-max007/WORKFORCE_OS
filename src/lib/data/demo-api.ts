@@ -30,6 +30,8 @@ import {
   type FineVM,
   type LeaveRequestInput,
   type LeaveRequestVM,
+  type LegalDocumentInput,
+  type LegalDocumentRecord,
   type Medicine,
   type MedicineDispenseInput,
   type MedicineInput,
@@ -88,6 +90,7 @@ import {
   uid,
   daysInMonth,
   type DemoAttendanceShareLink,
+  type DemoLegalDocument,
   type DemoMedicine,
   type DemoMedicineRecord,
   type DemoUniformMaterial,
@@ -462,6 +465,14 @@ const attachMedicineVM = (r: (typeof db.medicineRecords)[number]): MedicineRecor
     created_at: r.created_at,
   };
 };
+
+/** Raw legal_document row → LegalDocumentRecord (live company name with the
+ *  stored sheet snapshot as fallback + author name). */
+const attachLegalVM = (r: (typeof db.legalDocuments)[number]): LegalDocumentRecord => ({
+  ...r,
+  company_name: db.companies.find((c) => c.id === r.company_id)?.name ?? r.company_name,
+  created_by_name: r.created_by ? profileName(r.created_by) : null,
+});
 
 const nextEmployeeCode = (): string => {
   const year = new Date().getFullYear();
@@ -2346,6 +2357,120 @@ export const demoApi = {
         .map((e) => e.id),
     );
     return records.filter((r) => scopeEmpIds.has(r.employee_id));
+  },
+
+  // ---- legal / documentation (mirrors the 20261212 RPCs) ----------------------
+
+  /** Every visa file of every company sheet — the page slices per company. */
+  async listLegalDocuments(): Promise<LegalDocumentRecord[]> {
+    return db.legalDocuments
+      .map(attachLegalVM)
+      .sort((a, b) =>
+        a.company_name.localeCompare(b.company_name)
+        || a.employee_name.localeCompare(b.employee_name));
+  },
+
+  /** Add / edit a row of one company's legal sheet. */
+  async saveLegalDocument(input: LegalDocumentInput): Promise<LegalDocumentRecord> {
+    const me = currentProfile();
+    const company = db.companies.find((c) => c.id === input.company_id);
+    if (!company) throw new Error('Company not found');
+    const name = input.employee_name.trim();
+    if (!name) throw new Error('Employee name is required');
+    const STATUSES = ['in_process', 'approved', 'rejected', 'completed'];
+    if (!STATUSES.includes(input.status)) throw new Error('Invalid status');
+    if (input.employee_id && !db.employees.some((e) => e.id === input.employee_id)) {
+      throw new Error('Linked employee not found');
+    }
+    const dup = db.legalDocuments.find(
+      (r) => r.company_id === input.company_id
+        && r.id !== input.id
+        && r.employee_name.toLowerCase() === name.toLowerCase(),
+    );
+    if (dup) {
+      throw new Error(`${name} already has a file on the ${company.name} sheet`);
+    }
+
+    const text = (val: string | null | undefined): string | null => {
+      const t = (val ?? '').trim();
+      return t ? t : null;
+    };
+    const date = (val: string | null | undefined): string | null => {
+      const t = text(val);
+      return t && /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : null;
+    };
+
+    if (input.id) {
+      const rec = db.legalDocuments.find((r) => r.id === input.id);
+      if (!rec) throw new Error('Record not found');
+      rec.company_id = input.company_id;
+      rec.company_name = company.name;
+      rec.employee_id = input.employee_id ?? null;
+      rec.employee_name = name;
+      rec.employee_code = text(input.employee_code);
+      rec.nationality = text(input.nationality);
+      rec.passport_number = text(input.passport_number);
+      rec.passport_issue_date = date(input.passport_issue_date);
+      rec.passport_expiry_date = date(input.passport_expiry_date);
+      rec.profession = text(input.profession);
+      rec.visa_type = text(input.visa_type);
+      rec.entry_date = date(input.entry_date);
+      rec.icp_file_number = text(input.icp_file_number);
+      rec.medical_fitness_date = date(input.medical_fitness_date);
+      rec.emirates_id_number = text(input.emirates_id_number);
+      rec.emirates_id_expiry = date(input.emirates_id_expiry);
+      rec.visa_stamping_date = date(input.visa_stamping_date);
+      rec.visa_valid_until = date(input.visa_valid_until);
+      rec.work_permit_number = text(input.work_permit_number);
+      rec.work_permit_issue_date = date(input.work_permit_issue_date);
+      rec.work_permit_expiry = date(input.work_permit_expiry);
+      rec.labour_card_number = text(input.labour_card_number);
+      rec.status = input.status;
+      rec.remarks = text(input.remarks);
+      rec.updated_at = nowISO();
+      saveAndEmit(['legal_document']);
+      return attachLegalVM(rec);
+    }
+    const rec: DemoLegalDocument = {
+      id: uid(),
+      company_id: input.company_id,
+      company_name: company.name,
+      employee_id: input.employee_id ?? null,
+      employee_name: name,
+      employee_code: text(input.employee_code),
+      nationality: text(input.nationality),
+      passport_number: text(input.passport_number),
+      passport_issue_date: date(input.passport_issue_date),
+      passport_expiry_date: date(input.passport_expiry_date),
+      profession: text(input.profession),
+      visa_type: text(input.visa_type),
+      entry_date: date(input.entry_date),
+      icp_file_number: text(input.icp_file_number),
+      medical_fitness_date: date(input.medical_fitness_date),
+      emirates_id_number: text(input.emirates_id_number),
+      emirates_id_expiry: date(input.emirates_id_expiry),
+      visa_stamping_date: date(input.visa_stamping_date),
+      visa_valid_until: date(input.visa_valid_until),
+      work_permit_number: text(input.work_permit_number),
+      work_permit_issue_date: date(input.work_permit_issue_date),
+      work_permit_expiry: date(input.work_permit_expiry),
+      labour_card_number: text(input.labour_card_number),
+      status: input.status,
+      remarks: text(input.remarks),
+      created_by: me?.id ?? null,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+    db.legalDocuments.push(rec);
+    saveAndEmit(['legal_document']);
+    return attachLegalVM(rec);
+  },
+
+  /** Remove a visa file row from a company sheet. */
+  async deleteLegalDocument(id: string): Promise<void> {
+    if (!db.legalDocuments.some((r) => r.id === id)) throw new Error('Record not found');
+    db.legalDocuments = db.legalDocuments.filter((r) => r.id !== id);
+    saveAndEmit(['legal_document']);
   },
 
   // ---- trades & salary ---------------------------------------------------------

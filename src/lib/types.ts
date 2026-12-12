@@ -464,6 +464,86 @@ export interface MedicineDispenseInput {
   dispensed_at?: string | null;
 }
 
+// ============================================================================
+// Legal / Documentation — per-company visa & legal sheets (ICP + MOHRE)
+// ============================================================================
+/** Where a visa file stands: being processed / approved / rejected / done. */
+export type LegalDocStatus = 'in_process' | 'approved' | 'rejected' | 'completed';
+
+/** One row of a company's Legal / Documentation sheet — the visa & legal
+ *  details of an employee (or an incoming new joiner not yet on the employee
+ *  directory). The page renders ONE SHEET PER COMPANY (like the tabs of an
+ *  Excel workbook); this record belongs to exactly one of those sheets. */
+export interface LegalDocumentRecord {
+  id: string;
+  company_id: string;
+  /** live company name (joined) with the stored snapshot as fallback */
+  company_name: string;
+  /** optional link to the employee directory row (new joiners may not have one) */
+  employee_id: string | null;
+  employee_name: string;
+  employee_code: string | null;
+  nationality: string | null;
+  // ---- passport ----
+  passport_number: string | null;
+  passport_issue_date: string | null; // YYYY-MM-DD
+  passport_expiry_date: string | null;
+  // ---- entry & visa ----
+  /** profession as printed on the visa (may differ from the directory position) */
+  profession: string | null;
+  visa_type: string | null;
+  /** date the employee entered the UAE */
+  entry_date: string | null;
+  // ---- ICP — residence file ----
+  icp_file_number: string | null;
+  medical_fitness_date: string | null;
+  emirates_id_number: string | null;
+  emirates_id_expiry: string | null;
+  visa_stamping_date: string | null;
+  visa_valid_until: string | null;
+  // ---- MOHRE — labour ----
+  work_permit_number: string | null;
+  work_permit_issue_date: string | null;
+  work_permit_expiry: string | null;
+  labour_card_number: string | null;
+  // ---- bookkeeping ----
+  status: LegalDocStatus;
+  remarks: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Add / edit payload — save_legal_document RPC. Every date is YYYY-MM-DD or
+ *  null; only company, employee name and status are required. */
+export interface LegalDocumentInput {
+  /** present → edit an existing row; absent → add a new one */
+  id?: string;
+  company_id: string;
+  employee_id?: string | null;
+  employee_name: string;
+  employee_code?: string | null;
+  nationality?: string | null;
+  passport_number?: string | null;
+  passport_issue_date?: string | null;
+  passport_expiry_date?: string | null;
+  profession?: string | null;
+  visa_type?: string | null;
+  entry_date?: string | null;
+  icp_file_number?: string | null;
+  medical_fitness_date?: string | null;
+  emirates_id_number?: string | null;
+  emirates_id_expiry?: string | null;
+  visa_stamping_date?: string | null;
+  visa_valid_until?: string | null;
+  work_permit_number?: string | null;
+  work_permit_issue_date?: string | null;
+  work_permit_expiry?: string | null;
+  labour_card_number?: string | null;
+  status: LegalDocStatus;
+  remarks?: string | null;
+}
+
 import type { PermissionKey } from './menus';
 
 /** Per-admin permission map: every sidebar menu key plus the permission-only
@@ -1146,6 +1226,7 @@ export type RealtimeTable =
   | 'uniform_material'
   | 'medicine'
   | 'medicine_record'
+  | 'legal_document'
   | 'site_transfer'
   | 'company'
   | 'card_type'

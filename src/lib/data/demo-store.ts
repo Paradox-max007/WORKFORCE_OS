@@ -19,6 +19,7 @@ import {
   type ExperienceTier,
   type Fine,
   type LeaveRequest,
+  type LegalDocStatus,
   type MedicineLineItem,
   type MenuKey,
   type Notification,
@@ -284,6 +285,43 @@ export interface DemoUniformMaterial {
   updated_at: string;
 }
 
+/** One row of a company's legal / documentation sheet (mirrors the
+ *  legal_document table): the visa & legal details of an employee (or an
+ *  incoming new joiner not yet on the employee directory). company_name is
+ *  the SHEET snapshot; the live name is joined at read time. */
+export interface DemoLegalDocument {
+  id: string;
+  company_id: string;
+  /** sheet snapshot (kept even if the company row ever disappears) */
+  company_name: string;
+  /** optional link to the employee directory row (new joiners may not have one) */
+  employee_id: string | null;
+  employee_name: string;
+  employee_code: string | null;
+  nationality: string | null;
+  passport_number: string | null;
+  passport_issue_date: string | null;
+  passport_expiry_date: string | null;
+  profession: string | null;
+  visa_type: string | null;
+  entry_date: string | null;
+  icp_file_number: string | null;
+  medical_fitness_date: string | null;
+  emirates_id_number: string | null;
+  emirates_id_expiry: string | null;
+  visa_stamping_date: string | null;
+  visa_valid_until: string | null;
+  work_permit_number: string | null;
+  work_permit_issue_date: string | null;
+  work_permit_expiry: string | null;
+  labour_card_number: string | null;
+  status: LegalDocStatus;
+  remarks: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DemoDB {
   version: number;
   profiles: DemoProfile[];
@@ -322,6 +360,9 @@ export interface DemoDB {
   // the dispensary stock + every dispense record
   medicines: DemoMedicine[];
   medicineRecords: DemoMedicineRecord[];
+  // legal / documentation sheets (mirrors the legal_document table): one
+  // row per employee visa file, grouped into per-company "sheets"
+  legalDocuments: DemoLegalDocument[];
   // uniform materials — the stock catalog the Uniform Registry issues from
   // (mirrors the uniform_material table, 20261127b)
   uniformMaterials: DemoUniformMaterial[];
@@ -452,6 +493,7 @@ function seedDB(): DemoDB {
     advanceRecords: [],
     medicines: defaultMedicines(),
     medicineRecords: [],
+    legalDocuments: [],
     uniformMaterials: defaultUniformMaterials(),
     companies: [],
     cardTypes: [],
@@ -529,12 +571,12 @@ function seedDB(): DemoDB {
   const oasis = mkSite('Oasis Mall Fitout', 'Oasis Group', 'Interior Fitout', null, true, null);
   db.sites = [npc, redCoast, marina, depot, oasis];
 
-  // manpower companies (own table — feeds the Add Employee company dropdown)
-  db.companies = [
-    { id: uid(), name: 'Arabian Shield Manpower', created_at: nowISO() },
-    { id: uid(), name: 'Gulf Contracting LLC', created_at: nowISO() },
-    { id: uid(), name: 'Emirates Facilities Services', created_at: nowISO() },
-  ];
+  // manpower companies (own table — feeds the Add Employee company dropdown;
+  // each company also owns one Legal / Documentation "sheet")
+  const arabianShield: Company = { id: uid(), name: 'Arabian Shield Manpower', created_at: nowISO() };
+  const gulfContracting: Company = { id: uid(), name: 'Gulf Contracting LLC', created_at: nowISO() };
+  const emiratesFacilities: Company = { id: uid(), name: 'Emirates Facilities Services', created_at: nowISO() };
+  db.companies = [arabianShield, gulfContracting, emiratesFacilities];
 
   // payroll card types (own table — feeds the Document Details card type
   // dropdown + the Payroll / Employees payment-method filters)
@@ -998,6 +1040,100 @@ function seedDB(): DemoDB {
     }
   });
 
+  // ---- legal / documentation sheets (per-company visa showcase) -------------
+  // ONE SHEET PER COMPANY (like the tabs of an Excel workbook): Arabian Shield
+  // Manpower carries the files of two directory employees, Gulf Contracting
+  // LLC shows an in-process and a rejected NEW JOINER (not on the directory
+  // yet — free text), and Emirates Facilities Services has a completed file
+  // whose Emirates ID expires within a month (amber "expiring soon" stat).
+  const dOff = (n: number): string => addDaysStr(toYMD(today), n);
+  const mkLegal = (
+    company: Company, name: string, extra: Partial<DemoLegalDocument> = {},
+  ): DemoLegalDocument => ({
+    id: uid(),
+    company_id: company.id,
+    company_name: company.name,
+    employee_id: null,
+    employee_name: name,
+    employee_code: null,
+    nationality: null,
+    passport_number: null,
+    passport_issue_date: null,
+    passport_expiry_date: null,
+    profession: null,
+    visa_type: null,
+    entry_date: null,
+    icp_file_number: null,
+    medical_fitness_date: null,
+    emirates_id_number: null,
+    emirates_id_expiry: null,
+    visa_stamping_date: null,
+    visa_valid_until: null,
+    work_permit_number: null,
+    work_permit_issue_date: null,
+    work_permit_expiry: null,
+    labour_card_number: null,
+    status: 'in_process',
+    remarks: null,
+    created_by: superP.id,
+    created_at: new Date(Date.now() - 16 * 86400000).toISOString(),
+    updated_at: new Date(Date.now() - 2 * 86400000).toISOString(),
+    ...extra,
+  });
+  const rajeshE = emp('Rajesh Kumar');
+  const sureshE = emp('Suresh Patel');
+  db.legalDocuments = [
+    // Arabian Shield Manpower — a completed file and one mid-process
+    mkLegal(arabianShield, rajeshE.full_name, {
+      employee_id: rajeshE.id, employee_code: rajeshE.employee_code, nationality: 'India',
+      passport_number: 'P1543211', passport_issue_date: `${year - 3}-05-12`, passport_expiry_date: `${year + 2}-05-11`,
+      profession: 'Electrician', visa_type: 'Employment', entry_date: `${year - 1}-01-02`,
+      icp_file_number: 'ICP-2025-118-774512', medical_fitness_date: `${year - 1}-01-15`,
+      emirates_id_number: '784-2025-1234567-1', emirates_id_expiry: `${year + 1}-12-14`,
+      visa_stamping_date: `${year - 1}-02-05`, visa_valid_until: `${year + 1}-12-14`,
+      work_permit_number: 'WP-2025-44912', work_permit_issue_date: `${year - 1}-01-08`,
+      work_permit_expiry: `${year + 1}-12-14`, labour_card_number: 'LC-774512',
+      status: 'completed',
+    }),
+    mkLegal(arabianShield, sureshE.full_name, {
+      employee_id: sureshE.id, employee_code: sureshE.employee_code, nationality: 'India',
+      passport_number: 'P5543215', passport_issue_date: `${year - 2}-11-03`, passport_expiry_date: `${year + 3}-11-02`,
+      profession: 'Foreman', visa_type: 'Employment', entry_date: dOff(-20),
+      icp_file_number: 'ICP-2026-204-991208', medical_fitness_date: dOff(-14),
+      emirates_id_number: '784-2026-7654321-8', emirates_id_expiry: dOff(30),
+      status: 'in_process',
+      remarks: 'Status change done — waiting for the visa stamping appointment.',
+    }),
+    // Gulf Contracting LLC — new joiners not yet on the employee directory
+    mkLegal(gulfContracting, 'Bilal Ahmed', {
+      nationality: 'Pakistan', passport_number: 'PK8811234',
+      passport_issue_date: `${year - 1}-03-19`, passport_expiry_date: `${year + 4}-03-18`,
+      profession: 'Steel Fixer', visa_type: 'Employment', entry_date: dOff(-9),
+      work_permit_number: 'WP-2026-71003', work_permit_issue_date: dOff(-25),
+      status: 'in_process',
+      remarks: 'Entry permit issued — medical fitness and Emirates ID next.',
+    }),
+    mkLegal(gulfContracting, 'Tesfaye Wolde', {
+      nationality: 'Ethiopia', passport_number: 'ET3309912',
+      passport_issue_date: `${year - 4}-07-22`, passport_expiry_date: `${year + 1}-07-21`,
+      profession: 'General Helper', visa_type: 'Employment',
+      status: 'rejected',
+      remarks: 'MOHRE work permit rejected — wrong profession code, resubmitting.',
+    }),
+    // Emirates Facilities Services — completed file, Emirates ID expiring soon
+    mkLegal(emiratesFacilities, 'Anwar Hossain', {
+      nationality: 'Bangladesh', passport_number: 'BD7720415',
+      passport_issue_date: `${year - 2}-08-30`, passport_expiry_date: `${year + 3}-08-29`,
+      profession: 'Cleaner', visa_type: 'Employment', entry_date: `${year - 2}-09-12`,
+      icp_file_number: 'ICP-2024-097-338201', medical_fitness_date: `${year - 2}-09-20`,
+      emirates_id_number: '784-2024-3382011-4', emirates_id_expiry: dOff(25),
+      visa_stamping_date: `${year - 2}-10-15`, visa_valid_until: dOff(25),
+      work_permit_number: 'WP-2024-38117', work_permit_issue_date: `${year - 2}-09-01`,
+      work_permit_expiry: dOff(25), labour_card_number: 'LC-338201',
+      status: 'completed',
+    }),
+  ];
+
   return db;
 }
 
@@ -1090,6 +1226,8 @@ function loadDB(): DemoDB {
         // to the default basic-medicines list and the records to []
         if (!parsed.medicines) parsed.medicines = defaultMedicines();
         if (!parsed.medicineRecords) parsed.medicineRecords = [];
+        // legal / documentation sheets shipped without a version bump — heal []
+        if (!parsed.legalDocuments) parsed.legalDocuments = [];
         // uniform material catalog shipped without a version bump — heal the
         // stock to the default materials; older uniform entries keep their
         // legacy items flags (line_items heals to [])

@@ -26,6 +26,7 @@ export type AppView =
   | 'trade_management'
   | 'uniform_registry'
   | 'medicine_registry'
+  | 'legal_docs'
   | 'leave_requests'
   | 'cancellation_requests'
   | 'notifications'
@@ -53,6 +54,7 @@ export const VIEW_TITLES: Record<AppView, string> = {
   trade_management: 'Trade / Deduction Management',
   uniform_registry: 'Uniform Registry',
   medicine_registry: 'Medicine Registry',
+  legal_docs: 'Legal / Documentation',
   leave_requests: 'Leave Requests',
   cancellation_requests: 'Cancellation Requests',
   notifications: 'Notifications Hub',

@@ -30,6 +30,8 @@ import {
   type FineVM,
   type LeaveRequestInput,
   type LeaveRequestVM,
+  type LegalDocumentInput,
+  type LegalDocumentRecord,
   type Medicine,
   type MedicineDispenseInput,
   type MedicineInput,
@@ -176,6 +178,7 @@ function ensureRealtimeChannel(): void {
     'medicine',
     'medicine_record',
     'uniform_material',
+    'legal_document',
   ];
 
   // Clean up any stale channel on the same topic before subscribing
@@ -1297,6 +1300,54 @@ export const prodApi = {
     const { data, error } = await sb().rpc('list_medicine_records');
     assertOk(error);
     return (data ?? []) as unknown as MedicineRecordVM[];
+  },
+
+  // ---- legal / documentation (20261212 RPCs) ---------------------------------
+
+  async listLegalDocuments(): Promise<LegalDocumentRecord[]> {
+    const { data, error } = await sb().rpc('list_legal_documents');
+    assertOk(error);
+    return (data ?? []) as unknown as LegalDocumentRecord[];
+  },
+
+  async saveLegalDocument(input: LegalDocumentInput): Promise<LegalDocumentRecord> {
+    const { data, error } = await sb().rpc('save_legal_document', {
+      p_payload: {
+        id: input.id ?? null,
+        company_id: input.company_id,
+        employee_id: input.employee_id ?? null,
+        employee_name: input.employee_name,
+        employee_code: input.employee_code ?? null,
+        nationality: input.nationality ?? null,
+        passport_number: input.passport_number ?? null,
+        passport_issue_date: input.passport_issue_date ?? null,
+        passport_expiry_date: input.passport_expiry_date ?? null,
+        profession: input.profession ?? null,
+        visa_type: input.visa_type ?? null,
+        entry_date: input.entry_date ?? null,
+        icp_file_number: input.icp_file_number ?? null,
+        medical_fitness_date: input.medical_fitness_date ?? null,
+        emirates_id_number: input.emirates_id_number ?? null,
+        emirates_id_expiry: input.emirates_id_expiry ?? null,
+        visa_stamping_date: input.visa_stamping_date ?? null,
+        visa_valid_until: input.visa_valid_until ?? null,
+        work_permit_number: input.work_permit_number ?? null,
+        work_permit_issue_date: input.work_permit_issue_date ?? null,
+        work_permit_expiry: input.work_permit_expiry ?? null,
+        labour_card_number: input.labour_card_number ?? null,
+        status: input.status,
+        remarks: input.remarks ?? null,
+      },
+    });
+    assertOk(error);
+    notifyLocal(['legal_document']);
+    return data as unknown as LegalDocumentRecord;
+  },
+
+  async deleteLegalDocument(id: string): Promise<void> {
+    const { error } = await sb().rpc('delete_legal_document', { p_id: id });
+    assertOk(error);
+    notifyLocal(['legal_document']);
   },
 
   // ---- trades & salary --------------------------------------------------------

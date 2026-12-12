@@ -161,7 +161,7 @@ export function normaliseNationality(input: unknown): string | null {
 // ---------------------------------------------------------------------------
 // PDF text (pdf.js — same setup as the in-app viewer / Pebby reader)
 // ---------------------------------------------------------------------------
-async function extractPdfText(file: File, maxPages = 3): Promise<string> {
+export async function extractPdfText(file: File, maxPages = 3): Promise<string> {
   const pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
   const data = new Uint8Array(await file.arrayBuffer());
@@ -296,7 +296,7 @@ function parseLabeledText(text: string): Partial<ExtractedDocFields> {
     }
     return null;
   };
-  const name = grab(['name', 'full name', 'surname/given names', 'given names', 'holder name']);
+  const name = grab(['name in english', 'full name', 'name', 'surname/given names', 'given names', 'holder name']);
   if (name && name.length >= 3) out.full_name = name.replace(/\s+/g, ' ');
   const nat = grab(['nationality', 'nationality/citizenship']);
   if (nat) out.nationality = normaliseNationality(nat.split(/[\s/]/)[0]);
@@ -357,13 +357,14 @@ async function callAi(
   ai: DocExtractAiOptions,
   userContent: unknown,
   headers: Record<string, string>,
+  systemPrompt: string = EXTRACT_SYSTEM_PROMPT,
 ): Promise<string> {
   const body: Record<string, unknown> = {
     action: 'chat',
     baseUrl: ai.baseUrl,
     model: ai.model,
     messages: [
-      { role: 'system', content: EXTRACT_SYSTEM_PROMPT },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
     ],
     maxTokens: 600,
@@ -387,6 +388,10 @@ async function callAi(
   }
   return json.reply;
 }
+
+/** AI round for OTHER document readers (e.g. the medical fitness module) —
+ *  same /api/ai proxy, caller-supplied strict prompt. */
+export const callDocAi = callAi;
 
 // ---------------------------------------------------------------------------
 // Public facade

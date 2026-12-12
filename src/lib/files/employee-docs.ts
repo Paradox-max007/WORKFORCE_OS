@@ -1,15 +1,20 @@
 // ============================================================================
 // PULSE Workforce OS — Employee documents (Passport / Visa / Emirates ID /
-// Contract / Work Permit) vault
+// Contract / Work Permit / Medical Fitness) vault
 // ----------------------------------------------------------------------------
 // Per-employee identity documents attached on the Add/Edit Employee form and
 // shown (preview / print / replace / delete) on the Employee Details page.
 //
-//   passport     — passport scan (PDF or image)
-//   visa         — visa / residence permit scan
-//   emirates_id  — UAE Emirates ID card scan
-//   contract     — employment contract scan
-//   work_permit  — work permit / labour card scan
+//   passport         — passport scan (PDF or image)
+//   visa             — visa / residence permit scan
+//   emirates_id      — UAE Emirates ID card scan
+//   contract         — employment contract scan
+//   work_permit      — work permit / labour card scan
+//   medical_fitness  — government medical fitness certificate (issued for the
+//                      visa). Its ISSUANCE DATE is read on upload and the
+//                      official joining date becomes issue + 1 day — the
+//                      anchor of the 6-month salary increment (see
+//                      src/lib/files/medical-fitness.ts).
 //
 // SECURITY: every file is encrypted in the BROWSER with AES-256-GCM before it
 // is written to storage, and decrypted only in memory for preview/print:
@@ -32,7 +37,7 @@
 import { isDemoMode } from '@/lib/data';
 import { supabase } from '@/lib/supabase/client';
 
-export type EmployeeDocKind = 'passport' | 'visa' | 'emirates_id' | 'contract' | 'work_permit';
+export type EmployeeDocKind = 'passport' | 'visa' | 'emirates_id' | 'contract' | 'work_permit' | 'medical_fitness';
 
 export interface EmployeeDoc {
   employeeId: string;
@@ -63,6 +68,7 @@ export const EMPLOYEE_DOC_KINDS: {
   { kind: 'emirates_id', label: 'Emirates ID', hint: 'UAE Emirates ID card — auto-fills name, DOB & ID number' },
   { kind: 'contract', label: 'Contract', hint: 'Employment contract — auto-fills position & join date' },
   { kind: 'work_permit', label: 'Work Permit', hint: 'Work permit / labour card — auto-fills position' },
+  { kind: 'medical_fitness', label: 'Medical Fitness', hint: 'Government medical fitness certificate (for the visa) — reads the issue date and sets the official joining date (issue + 1 day)' },
 ];
 
 export function docKindLabel(kind: EmployeeDocKind): string {
@@ -286,6 +292,7 @@ const kindFromFileName = (name: string): EmployeeDocKind | null => {
   if (name.startsWith('emirates_id.')) return 'emirates_id';
   if (name.startsWith('contract.')) return 'contract';
   if (name.startsWith('work_permit.')) return 'work_permit';
+  if (name.startsWith('medical_fitness.')) return 'medical_fitness';
   return null;
 };
 

@@ -13,7 +13,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft, BadgeCheck, Banknote, Bell, Briefcase, CalendarCheck, ChevronLeft,
   ChevronRight, Clock3, CreditCard, Crown, Eye, FileDown, FileSignature, FileText,
-  HardHat, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, Stamp, Tent,
+  HardHat, HeartPulse, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, Stamp, Tent,
   Trash2, TriangleAlert, UserRound, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -41,6 +41,7 @@ import {
   EMPLOYEE_DOC_KINDS, downloadEmployeeDoc, employeeDocUrl, listEmployeeDocs,
   type EmployeeDoc, type EmployeeDocKind,
 } from '@/lib/files/employee-docs';
+import { extractMedicalFitness } from '@/lib/files/medical-fitness';
 import { fmtDate, fmtDateTime, fmtSar, fmtTimeAgo, initials } from '@/lib/format';
 import { downloadEmployeeCv } from '@/lib/pdf';
 import { exportTrackRecordPdf, trackRecordFilename } from '@/lib/pdf-trackrecord';
@@ -235,9 +236,11 @@ function InfoCard({ index, icon, title, sub, children }: {
 
 // ---------------------------------------------------------------------------
 // Attached documents — the encrypted passport / visa / Emirates ID / contract
-// / work permit files uploaded on the Add/Edit form. Preview opens the
-// decrypted file in the in-app viewer; Print decrypts and sends it straight
-// to the printer.
+// / work permit / medical fitness files uploaded on the Add/Edit form.
+// Preview opens the decrypted file in the in-app viewer; Print decrypts and
+// sends it straight to the printer. The Medical Fitness slot also shows the
+// dates read from the certificate: its issuance date defines the OFFICIAL
+// joining date (issue + 1 day), the anchor of the 6-month salary increment.
 // ---------------------------------------------------------------------------
 const ATTACHED_DOC_META: Record<EmployeeDocKind, { icon: LucideIcon; cls: string }> = {
   passport: { icon: Plane, cls: 'bg-sky-500/10 text-sky-500' },
@@ -245,6 +248,7 @@ const ATTACHED_DOC_META: Record<EmployeeDocKind, { icon: LucideIcon; cls: string
   emirates_id: { icon: IdCard, cls: 'bg-violet-500/10 text-violet-500' },
   contract: { icon: FileSignature, cls: 'bg-emerald-500/10 text-emerald-500' },
   work_permit: { icon: HardHat, cls: 'bg-cyan-500/10 text-cyan-500' },
+  medical_fitness: { icon: HeartPulse, cls: 'bg-rose-500/10 text-rose-500' },
 };
 
 function fmtDocSize(bytes: number): string {
@@ -254,7 +258,7 @@ function fmtDocSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-function AttachedDocsCard({ docs, busyKind, onOpen, onPrint, index, singleColumn }: {
+function AttachedDocsCard({ docs, busyKind, onOpen, onPrint, index, singleColumn, medicalFitness, medicalFitnessReading }: {
   docs: EmployeeDoc[] | null;
   busyKind: string | null;
   onOpen: (doc: EmployeeDoc) => void;
@@ -264,13 +268,18 @@ function AttachedDocsCard({ docs, busyKind, onOpen, onPrint, index, singleColumn
    *  (cancelled employees) — the slots stack in one column instead of the
    *  two-per-row full-width strip */
   singleColumn?: boolean;
+  /** issuance + official joining dates read from the stored medical fitness
+   *  certificate (issue + 1 day — drives the 6-month salary increment) */
+  medicalFitness?: { issuedDate: string; joinDate: string } | null;
+  /** true while the stored certificate is being decrypted & read */
+  medicalFitnessReading?: boolean;
 }) {
   return (
     <InfoCard
       index={index}
       icon={<FileText size={16} />}
       title="Attached Documents"
-      sub="Passport / visa / Emirates ID / contract / work permit — stored encrypted (AES-256)"
+      sub="Passport / visa / Emirates ID / contract / work permit / medical fitness — stored encrypted (AES-256)"
     >
       {/* two document slots per row on the full-width strip so all of them
           stay visible at a glance; a single column when the card sits beside
@@ -304,6 +313,19 @@ function AttachedDocsCard({ docs, busyKind, onOpen, onPrint, index, singleColumn
                       ? `${doc.name} · ${fmtDocSize(doc.size)}${doc.updatedAt ? ` · uploaded ${doc.updatedAt.slice(0, 10)}` : ''} · encrypted`
                       : 'Not uploaded'}
                   </p>
+                  {/* Medical Fitness — the dates read from the certificate:
+                      issuance defines the official joining date (issue + 1
+                      day), the anchor of the 6-month salary increment */}
+                  {kind === 'medical_fitness' && doc && (medicalFitnessReading ? (
+                    <p className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <Loader2 size={10} className="animate-spin" aria-hidden="true" /> Reading certificate dates…
+                    </p>
+                  ) : medicalFitness ? (
+                    <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
+                      Issued <span className="font-semibold text-rose-500">{fmtDate(medicalFitness.issuedDate)}</span>
+                      {' '}· official joining <span className="font-semibold text-rose-500">{fmtDate(medicalFitness.joinDate)}</span> (issue + 1 day)
+                    </p>
+                  ) : null)}
                 </div>
                 {doc && (
                   <div className="flex shrink-0 gap-1.5">
@@ -1325,7 +1347,8 @@ export function EmployeeDetailsPage() {
     return () => { cancelled = true; };
   }, [selectedEmployeeId, realtimeVersion]);
 
-  // ---- attached encrypted documents (passport / visa / Emirates ID / contract) ----
+  // ---- attached encrypted documents (passport / visa / Emirates ID / contract
+  //     / work permit / medical fitness) ----
   useEffect(() => {
     const employeeId = selectedEmployeeId;
     if (!employeeId) return;
@@ -1336,6 +1359,37 @@ export function EmployeeDetailsPage() {
       .catch(() => { if (!cancelled) setEmpDocs([]); });
     return () => { cancelled = true; };
   }, [selectedEmployeeId]);
+
+  // ---- medical fitness certificate — re-read the stored paper so the dates
+  // it defines stay visible (and verifiable) on the profile: the issuance
+  // date anchors the OFFICIAL joining date (issue + 1 day), which is what
+  // the 6-month salary increment counts from. Decrypt + parse happen in
+  // memory only, exactly like preview/print. ----
+  const [medicalFitness, setMedicalFitness] = useState<{ issuedDate: string; joinDate: string } | null>(null);
+  const [medicalFitnessReading, setMedicalFitnessReading] = useState(false);
+  useEffect(() => {
+    const doc = empDocs?.find((d) => d.kind === 'medical_fitness');
+    if (!doc) { setMedicalFitness(null); setMedicalFitnessReading(false); return; }
+    let cancelled = false;
+    setMedicalFitnessReading(true);
+    (async () => {
+      try {
+        const blob = await downloadEmployeeDoc(doc);
+        const file = new File([blob], `medical-fitness.${doc.ext}`, { type: doc.mime || 'application/pdf' });
+        const result = await extractMedicalFitness(file);
+        if (!cancelled) {
+          setMedicalFitness(result.issuedDate && result.joinDate
+            ? { issuedDate: result.issuedDate, joinDate: result.joinDate }
+            : null);
+        }
+      } catch {
+        if (!cancelled) setMedicalFitness(null);
+      } finally {
+        if (!cancelled) setMedicalFitnessReading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [empDocs]);
 
   // ---- cancellation record & signed paper (cancelled employees) ---------------
   // The latest APPROVED cancellation request of this employee + the paper
@@ -1940,6 +1994,34 @@ export function EmployeeDetailsPage() {
                   )}
                 </div>
 
+                {/* Medical Fitness paper linkage — the joining date that
+                    feeds this six-month milestone is DEFINED by the paper
+                    (issue + 1 day); flag any drift between the two */}
+                {medicalFitness && (
+                  <p
+                    className={cn(
+                      'flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug',
+                      emp.join_date === medicalFitness.joinDate
+                        ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-400'
+                        : 'border-amber-500/25 bg-amber-500/[0.08] text-amber-700 dark:text-amber-400',
+                    )}
+                  >
+                    <HeartPulse size={12} className="shrink-0" aria-hidden="true" />
+                    {emp.join_date === medicalFitness.joinDate ? (
+                      <>
+                        Official joining date <strong className="font-semibold">{fmtDate(medicalFitness.joinDate)}</strong>
+                        — certified by the medical fitness paper (issued {fmtDate(medicalFitness.issuedDate)} + 1 day). The six-month milestone counts from it.
+                      </>
+                    ) : (
+                      <>
+                        Medical paper issued <strong className="font-semibold">{fmtDate(medicalFitness.issuedDate)}</strong> →
+                        official joining <strong className="font-semibold">{fmtDate(medicalFitness.joinDate)}</strong>, but the profile
+                        joining date is {fmtDate(emp.join_date)} — re-attach the Medical Fitness document (Edit) to realign the increment.
+                      </>
+                    )}
+                  </p>
+                )}
+
                 {/* 1,000-hour milestone — always visible, even after six-month
                     eligibility (independent milestone) */}
                 <div>
@@ -2047,6 +2129,8 @@ export function EmployeeDetailsPage() {
             busyKind={docBusyKind}
             onOpen={(doc) => void openAttachedDoc(doc)}
             onPrint={(doc) => void printAttachedDoc(doc)}
+            medicalFitness={medicalFitness}
+            medicalFitnessReading={medicalFitnessReading}
             singleColumn
           />
           {cancelRecord ? (
@@ -2086,15 +2170,17 @@ export function EmployeeDetailsPage() {
           )}
         </div>
       ) : (
-        /* encrypted passport / visa / Emirates ID / contract / work permit
-           files — FULL-WIDTH strip below the two info columns: two document
-           slots per row, preview & print */
+        /* encrypted passport / visa / Emirates ID / contract / work permit /
+           medical fitness files — FULL-WIDTH strip below the two info
+           columns: two document slots per row, preview & print */
         <AttachedDocsCard
           index={5}
           docs={empDocs}
           busyKind={docBusyKind}
           onOpen={(doc) => void openAttachedDoc(doc)}
           onPrint={(doc) => void printAttachedDoc(doc)}
+          medicalFitness={medicalFitness}
+          medicalFitnessReading={medicalFitnessReading}
         />
       )}
 

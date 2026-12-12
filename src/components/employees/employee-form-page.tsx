@@ -47,7 +47,8 @@ import {
   extractDocumentFields, passportStatusFromExpiry,
   type DocExtractAiOptions, type ExtractedDocFields,
 } from '@/lib/files/doc-extract';
-import { initials } from '@/lib/format';
+import { extractMedicalFitness } from '@/lib/files/medical-fitness';
+import { fmtDate, initials } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import {
   EXPERIENCE_TIERS, SALARY_ROLES, type BranchWithCount, type CampWithCount, type CardType, type Company,
@@ -287,8 +288,9 @@ function FormSection({ icon, title, hint, children, className }: {
 
 // ---------------------------------------------------------------------------
 // One attached-document slot (Passport / Visa / Emirates ID / Contract /
-// Work Permit) — upload & auto-fill, preview, replace and remove. Changes are
-// staged; the encrypted vault is written when the employee form saves.
+// Work Permit / Medical Fitness) — upload & auto-fill, preview, replace and
+// remove. Changes are staged; the encrypted vault is written when the employee
+// form saves.
 // ---------------------------------------------------------------------------
 const DOC_SLOT_META: Record<EmployeeDocKind, { icon: LucideIcon; cls: string }> = {
   passport: { icon: Plane, cls: 'bg-sky-500/10 text-sky-500' },
@@ -296,6 +298,7 @@ const DOC_SLOT_META: Record<EmployeeDocKind, { icon: LucideIcon; cls: string }> 
   emirates_id: { icon: IdCard, cls: 'bg-violet-500/10 text-violet-500' },
   contract: { icon: FileSignature, cls: 'bg-emerald-500/10 text-emerald-500' },
   work_permit: { icon: HardHat, cls: 'bg-cyan-500/10 text-cyan-500' },
+  medical_fitness: { icon: HeartPulse, cls: 'bg-rose-500/10 text-rose-500' },
 };
 
 function fmtDocSize(bytes: number): string {
@@ -491,7 +494,7 @@ export function EmployeeFormPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // ---- attached document files (passport / visa / Emirates ID / contract /
-  //  work permit) --------------------------------------------------------------
+  //  work permit / medical fitness) ----------------------------------------
   // Changes are STAGED here and written to the encrypted vault only when the
   // employee saves — canceling the form leaves the vault untouched.
   const [existingDocs, setExistingDocs] = useState<Partial<Record<EmployeeDocKind, EmployeeDoc>>>({});
@@ -501,6 +504,7 @@ export function EmployeeFormPage() {
     emirates_id: { file: null, remove: false },
     contract: { file: null, remove: false },
     work_permit: { file: null, remove: false },
+    medical_fitness: { file: null, remove: false },
   });
   /** the slot currently being read for auto-fill (spinner) */
   const [docBusy, setDocBusy] = useState<EmployeeDocKind | null>(null);
@@ -826,7 +830,7 @@ export function EmployeeFormPage() {
    *  re-upload never clobbers what the admin already typed. Returns the labels
    *  that were actually applied (for the toast + slot chip). An Emirates ID
    *  upload drives id_status, passport/visa/contract drive passport_status; a
-   *  work permit carries its own validity, so it drives NO status pill. */
+   *  work permit or medical fitness paper carries no status pill of its own. */
   const applyExtractedFields = (fields: ExtractedDocFields, kind: EmployeeDocKind): string[] => {
     const labels: string[] = [];
     const next = { ...form };
@@ -851,7 +855,7 @@ export function EmployeeFormPage() {
           next.id_status = status;
           labels.push('ID status');
         }
-      } else if (kind !== 'work_permit' && !next.passport_status) {
+      } else if (kind !== 'work_permit' && kind !== 'medical_fitness' && !next.passport_status) {
         next.passport_status = status;
         labels.push('passport status');
       }
@@ -887,17 +891,45 @@ export function EmployeeFormPage() {
     setDocSlots((s) => ({ ...s, [kind]: { file, remove: false } }));
     setDocBusy(kind);
     try {
-      const result = await extractDocumentFields(file, docAiOptions(), await aiProxyHeaders());
+      const headers = await aiProxyHeaders();
+      const ai = docAiOptions();
+      // Medical Fitness papers are read TWICE: the generic reader fills the
+      // identity fields it recognises (name / nationality / position /
+      // passport), and the dedicated reader pulls the ISSUANCE DATE — the
+      // official joining date is the very next day after the paper was
+      // issued, and the 6-month salary increment counts from that date, so
+      // it deliberately OVERRIDES whatever join date was typed before.
+      const [result, medical] = await Promise.all([
+        extractDocumentFields(file, ai, headers),
+        kind === 'medical_fitness' ? extractMedicalFitness(file, ai, headers) : Promise.resolve(null),
+      ]);
       const labels = applyExtractedFields(result.fields, kind);
-      setDocFilled((f) => ({ ...f, [kind]: labels }));
-      if (labels.length > 0) {
-        toast.success(`${docKindLabel(kind)} attached — auto-filled ${labels.join(', ')}`, {
-          description: result.note ?? 'Review the filled fields and complete the rest.',
-        });
+      if (medical) {
+        if (medical.issuedDate && medical.joinDate) {
+          setForm((f) => ({ ...f, join_date: medical.joinDate }));
+          labels.push('official join date');
+          setDocFilled((f) => ({ ...f, [kind]: labels }));
+          toast.success('Medical Fitness certificate read', {
+            description: `Issued ${fmtDate(medical.issuedDate)} — official joining date set to ${fmtDate(medical.joinDate)} (issue + 1 day). The 6-month salary increment counts from the official joining date.`,
+          });
+        } else {
+          setDocFilled((f) => ({ ...f, [kind]: labels }));
+          toast.warning('Medical Fitness attached — issuance date not recognised', {
+            description: medical.note
+              ?? 'Set the Join Date manually to the day after the paper\u2019s issue date — it anchors the 6-month salary increment.',
+          });
+        }
       } else {
-        toast.info(`${docKindLabel(kind)} attached`, {
-          description: result.note ?? 'No new fields could be read from this document.',
-        });
+        setDocFilled((f) => ({ ...f, [kind]: labels }));
+        if (labels.length > 0) {
+          toast.success(`${docKindLabel(kind)} attached — auto-filled ${labels.join(', ')}`, {
+            description: result.note ?? 'Review the filled fields and complete the rest.',
+          });
+        } else {
+          toast.info(`${docKindLabel(kind)} attached`, {
+            description: result.note ?? 'No new fields could be read from this document.',
+          });
+        }
       }
     } catch (err) {
       toast.warning(`${docKindLabel(kind)} attached, but the auto-fill failed`, {
@@ -1287,6 +1319,10 @@ export function EmployeeFormPage() {
               <div className="space-y-2">
                 <Label>Join Date</Label>
                 <Input type="date" value={form.join_date ?? ''} onChange={(e) => setForm((f) => ({ ...f, join_date: e.target.value || null }))} className="h-11" />
+                <p className="text-[11px] text-muted-foreground">
+                  Official joining = medical fitness paper issue date + 1 day — filled automatically when the Medical
+                  Fitness certificate is attached below; the 6-month salary increment counts from it.
+                </p>
               </div>
               <div className="space-y-2">
                 <Label>Company Name</Label>
@@ -1572,9 +1608,11 @@ export function EmployeeFormPage() {
 
               {/* ---- attached document FILES (encrypted vault + auto-fill) ----
                   Upload the passport / visa / Emirates ID / contract / work
-                  permit BEFORE filling the form: recognised fields auto-fill,
-                  the admin completes the rest, and the files are stored
-                  AES-encrypted on save. */}
+                  permit / medical fitness certificate BEFORE filling the
+                  form: recognised fields auto-fill, the medical paper's
+                  issue date sets the official joining date (issue + 1 day,
+                  the anchor of the 6-month salary increment), and the files
+                  are stored AES-encrypted on save. */}
               <div className="mt-5 rounded-xl border border-brand/15 bg-brand/[0.03] p-3.5">
                 <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   <Upload size={13} className="text-brand" /> Attach &amp; auto-fill from documents

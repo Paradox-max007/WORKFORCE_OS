@@ -406,7 +406,7 @@ export function LegalDocsPage() {
   const inputCls = 'h-10';
 
   return (
-    <div className="mx-auto max-w-7xl">
+    <div className="mx-auto max-w-7xl space-y-6">
       <PageHeader
         title="Legal / Documentation"
         description="Visa & legal files per company — ICP and MOHRE new-employee visa tracking. Pick a company sheet below the table, like the sheets of an Excel workbook."
@@ -579,7 +579,7 @@ export function LegalDocsPage() {
 
       {/* ---- company SHEET tabs — one per company, like an Excel workbook ---- */}
       {(companies ?? []).length > 0 && (
-        <div className="mt-4 border-t border-border/60 pt-2">
+        <div className="border-t border-border/60 pt-2">
           <div className="flex items-center justify-between px-1 pb-1.5">
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Company sheets</p>
             <p className="text-[11px] text-muted-foreground">
@@ -723,122 +723,130 @@ export function LegalDocsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+          <div className="space-y-4">
             <FormSection title="Company sheet" icon={<Building2 size={13} />} />
-            <div className="sm:col-span-2">
-              <Select value={formCompanyId} onValueChange={setFormCompanyId}>
-                <SelectTrigger className="h-10 w-full" aria-label="Company sheet">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <FileSpreadsheet size={14} className="shrink-0 text-brand" />
-                    <SelectValue placeholder="Which company owns this file?" />
-                  </div>
-                </SelectTrigger>
-                <SelectContent>
-                  {(companies ?? []).map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            <Select value={formCompanyId} onValueChange={setFormCompanyId}>
+              <SelectTrigger className="h-10 w-full" aria-label="Company sheet">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <FileSpreadsheet size={14} className="shrink-0 text-brand" />
+                  <SelectValue placeholder="Which company owns this file?" />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                {(companies ?? []).map((c) => (
+                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
             <FormSection title="Employee" icon={<FileText size={13} />} />
-            <div className="sm:col-span-2">
-              <EmployeeCombobox
-                employees={activeEmployees}
-                value={form.employee_id || null}
-                onChange={pickEmployee}
-                placeholder="Link an employee (optional)…"
-                emptyText="No employees found — type the name below instead."
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <EmployeeCombobox
+                  employees={activeEmployees}
+                  value={form.employee_id || null}
+                  onChange={pickEmployee}
+                  placeholder="Link an employee (optional)…"
+                  emptyText="No employees found — type the name below instead."
+                />
+              </div>
+              <Field label="Employee name *">
+                <Input className={inputCls} value={form.employee_name} onChange={(e) => setField('employee_name', e.target.value)} placeholder="Full name as per passport" />
+              </Field>
+              <Field label="Employee code">
+                <Input className={inputCls} value={form.employee_code} onChange={(e) => setField('employee_code', e.target.value)} placeholder="PUL-2026-…" />
+              </Field>
+              <Field label="Nationality">
+                <NationalitySelect value={form.nationality} onChange={(v) => setField('nationality', v)} />
+              </Field>
+              <Field label="Profession (as per visa)">
+                <Input className={inputCls} value={form.profession} onChange={(e) => setField('profession', e.target.value)} placeholder="e.g. Electrician" />
+              </Field>
             </div>
-            <Field label="Employee name *">
-              <Input className={inputCls} value={form.employee_name} onChange={(e) => setField('employee_name', e.target.value)} placeholder="Full name as per passport" />
-            </Field>
-            <Field label="Employee code">
-              <Input className={inputCls} value={form.employee_code} onChange={(e) => setField('employee_code', e.target.value)} placeholder="PUL-2026-…" />
-            </Field>
-            <Field label="Nationality">
-              <NationalitySelect value={form.nationality} onChange={(v) => setField('nationality', v)} />
-            </Field>
-            <Field label="Profession (as per visa)">
-              <Input className={inputCls} value={form.profession} onChange={(e) => setField('profession', e.target.value)} placeholder="e.g. Electrician" />
-            </Field>
 
             <FormSection title="Passport" icon={<ShieldCheck size={13} />} />
-            <Field label="Passport number">
-              <Input className={cn(inputCls, 'font-mono')} value={form.passport_number} onChange={(e) => setField('passport_number', e.target.value)} placeholder="P1543211" />
-            </Field>
-            <div />
-            <Field label="Passport issue date">
-              <Input type="date" className={inputCls} value={form.passport_issue_date} onChange={(e) => setField('passport_issue_date', e.target.value)} />
-            </Field>
-            <Field label="Passport expiry">
-              <Input type="date" className={inputCls} value={form.passport_expiry_date} onChange={(e) => setField('passport_expiry_date', e.target.value)} />
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Passport number">
+                <Input className={cn(inputCls, 'font-mono')} value={form.passport_number} onChange={(e) => setField('passport_number', e.target.value)} placeholder="P1543211" />
+              </Field>
+              <Field label="Passport issue date">
+                <Input type="date" className={inputCls} value={form.passport_issue_date} onChange={(e) => setField('passport_issue_date', e.target.value)} />
+              </Field>
+              <Field label="Passport expiry">
+                <Input type="date" className={inputCls} value={form.passport_expiry_date} onChange={(e) => setField('passport_expiry_date', e.target.value)} />
+              </Field>
+            </div>
 
             <FormSection title="Entry & Visa" icon={<Plane size={13} />} />
-            <Field label="Visa type">
-              <Input className={inputCls} value={form.visa_type} onChange={(e) => setField('visa_type', e.target.value)} placeholder="e.g. Employment" />
-            </Field>
-            <Field label="Date of entry (UAE)">
-              <Input type="date" className={inputCls} value={form.entry_date} onChange={(e) => setField('entry_date', e.target.value)} />
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Visa type">
+                <Input className={inputCls} value={form.visa_type} onChange={(e) => setField('visa_type', e.target.value)} placeholder="e.g. Employment" />
+              </Field>
+              <Field label="Date of entry (UAE)">
+                <Input type="date" className={inputCls} value={form.entry_date} onChange={(e) => setField('entry_date', e.target.value)} />
+              </Field>
+            </div>
 
             <FormSection title="ICP — Residence File" icon={<Scale size={13} />} />
-            <Field label="ICP file number">
-              <Input className={cn(inputCls, 'font-mono')} value={form.icp_file_number} onChange={(e) => setField('icp_file_number', e.target.value)} placeholder="ICP-2026-…" />
-            </Field>
-            <Field label="Medical fitness date">
-              <Input type="date" className={inputCls} value={form.medical_fitness_date} onChange={(e) => setField('medical_fitness_date', e.target.value)} />
-            </Field>
-            <Field label="Emirates ID number">
-              <Input className={cn(inputCls, 'font-mono')} value={form.emirates_id_number} onChange={(e) => setField('emirates_id_number', e.target.value)} placeholder="784-…" />
-            </Field>
-            <Field label="Emirates ID expiry">
-              <Input type="date" className={inputCls} value={form.emirates_id_expiry} onChange={(e) => setField('emirates_id_expiry', e.target.value)} />
-            </Field>
-            <Field label="Visa stamping date">
-              <Input type="date" className={inputCls} value={form.visa_stamping_date} onChange={(e) => setField('visa_stamping_date', e.target.value)} />
-            </Field>
-            <Field label="Visa valid until">
-              <Input type="date" className={inputCls} value={form.visa_valid_until} onChange={(e) => setField('visa_valid_until', e.target.value)} />
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="ICP file number">
+                <Input className={cn(inputCls, 'font-mono')} value={form.icp_file_number} onChange={(e) => setField('icp_file_number', e.target.value)} placeholder="ICP-2026-…" />
+              </Field>
+              <Field label="Medical fitness date">
+                <Input type="date" className={inputCls} value={form.medical_fitness_date} onChange={(e) => setField('medical_fitness_date', e.target.value)} />
+              </Field>
+              <Field label="Emirates ID number">
+                <Input className={cn(inputCls, 'font-mono')} value={form.emirates_id_number} onChange={(e) => setField('emirates_id_number', e.target.value)} placeholder="784-…" />
+              </Field>
+              <Field label="Emirates ID expiry">
+                <Input type="date" className={inputCls} value={form.emirates_id_expiry} onChange={(e) => setField('emirates_id_expiry', e.target.value)} />
+              </Field>
+              <Field label="Visa stamping date">
+                <Input type="date" className={inputCls} value={form.visa_stamping_date} onChange={(e) => setField('visa_stamping_date', e.target.value)} />
+              </Field>
+              <Field label="Visa valid until">
+                <Input type="date" className={inputCls} value={form.visa_valid_until} onChange={(e) => setField('visa_valid_until', e.target.value)} />
+              </Field>
+            </div>
 
             <FormSection title="MOHRE — Labour" icon={<Stamp size={13} />} />
-            <Field label="Work permit number">
-              <Input className={cn(inputCls, 'font-mono')} value={form.work_permit_number} onChange={(e) => setField('work_permit_number', e.target.value)} placeholder="WP-2026-…" />
-            </Field>
-            <Field label="Work permit issued">
-              <Input type="date" className={inputCls} value={form.work_permit_issue_date} onChange={(e) => setField('work_permit_issue_date', e.target.value)} />
-            </Field>
-            <Field label="Work permit expiry">
-              <Input type="date" className={inputCls} value={form.work_permit_expiry} onChange={(e) => setField('work_permit_expiry', e.target.value)} />
-            </Field>
-            <Field label="Labour card number">
-              <Input className={cn(inputCls, 'font-mono')} value={form.labour_card_number} onChange={(e) => setField('labour_card_number', e.target.value)} placeholder="LC-…" />
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Work permit number">
+                <Input className={cn(inputCls, 'font-mono')} value={form.work_permit_number} onChange={(e) => setField('work_permit_number', e.target.value)} placeholder="WP-2026-…" />
+              </Field>
+              <Field label="Work permit issued">
+                <Input type="date" className={inputCls} value={form.work_permit_issue_date} onChange={(e) => setField('work_permit_issue_date', e.target.value)} />
+              </Field>
+              <Field label="Work permit expiry">
+                <Input type="date" className={inputCls} value={form.work_permit_expiry} onChange={(e) => setField('work_permit_expiry', e.target.value)} />
+              </Field>
+              <Field label="Labour card number">
+                <Input className={cn(inputCls, 'font-mono')} value={form.labour_card_number} onChange={(e) => setField('labour_card_number', e.target.value)} placeholder="LC-…" />
+              </Field>
+            </div>
 
             <FormSection title="Status & Remarks" icon={<CalendarDays size={13} />} />
-            <Field label="Status">
-              <Select value={form.status} onValueChange={(v) => setField('status', v)}>
-                <SelectTrigger className="h-10 w-full" aria-label="Visa file status"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {STATUS_OPTIONS.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <div />
-            <Field label="Remarks" className="sm:col-span-2">
-              <textarea
-                value={form.remarks}
-                onChange={(e) => setField('remarks', e.target.value)}
-                rows={2}
-                placeholder="Where the process stands, next steps, agent notes…"
-                className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-              />
-            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Status">
+                <Select value={form.status} onValueChange={(v) => setField('status', v)}>
+                  <SelectTrigger className="h-10 w-full" aria-label="Visa file status"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {STATUS_OPTIONS.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Remarks" className="sm:col-span-2">
+                <textarea
+                  value={form.remarks}
+                  onChange={(e) => setField('remarks', e.target.value)}
+                  rows={2}
+                  placeholder="Where the process stands, next steps, agent notes…"
+                  className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </Field>
+            </div>
           </div>
 
           <DialogFooter className="gap-2">

@@ -406,7 +406,7 @@ export function LegalDocsPage() {
   const inputCls = 'h-10';
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
+    <div className="w-full space-y-6">
       <PageHeader
         title="Legal / Documentation"
         description="Visa & legal files per company — ICP and MOHRE new-employee visa tracking. Pick a company sheet below the table, like the sheets of an Excel workbook."
@@ -477,7 +477,10 @@ export function LegalDocsPage() {
           className="card-glow overflow-hidden rounded-xl border bg-card"
         >
           <div className="overflow-x-auto">
-            <Table>
+            {/* Excel-style grid: vertical cell borders on every column except
+                the outermost (the card border closes the frame) + alternating
+                light brand-accent rows for easy record identification */}
+            <Table className="[&_th:not(:last-child)]:border-r [&_td:not(:last-child)]:border-r [&_th:not(:last-child)]:border-border/60 [&_td:not(:last-child)]:border-border/60">
               <TableHeader>
                 <TableRow>
                   <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">#</TableHead>
@@ -503,7 +506,7 @@ export function LegalDocsPage() {
                   const visaTone = expiryTone(r.visa_valid_until);
                   const passTone = expiryTone(r.passport_expiry_date);
                   return (
-                    <TableRow key={r.id} className="cursor-pointer" onClick={() => setViewing(r)}>
+                    <TableRow key={r.id} className={cn('cursor-pointer', i % 2 === 1 && 'bg-brand/[0.04]')} onClick={() => setViewing(r)}>
                       <TableCell className="px-3 py-3 text-xs text-muted-foreground tabular-nums">{i + 1}</TableCell>
                       <TableCell className="px-3 py-3">
                         <div className="flex items-center gap-2.5">

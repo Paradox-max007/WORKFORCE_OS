@@ -206,7 +206,7 @@ export interface Notification {
   profile_id: string;
   title: string;
   message: string;
-  type: 'request' | 'warning' | 'fine' | 'termination';
+  type: 'request' | 'warning' | 'fine' | 'termination' | 'icp';
   read: boolean;
   is_hidden: boolean;
   created_at: string;
@@ -545,6 +545,166 @@ export interface LegalDocumentInput {
 }
 
 import type { PermissionKey } from './menus';
+
+// ============================================================================
+// ICP Expiry Tracking & Legal Documentation (20261218 PRD)
+// ============================================================================
+/** Where an ICP tracking row stands in the appointment workflow (PRD §6.1). */
+export type IcpTrackingStatus =
+  | 'pending'
+  | 'appointment_taken'
+  | 'emirates_id_received'
+  | 'cancelled'
+  | 'on_hold';
+
+/** One row of the ICP expiry tracking spreadsheet (PRD §9.1). Every row
+ *  belongs to ONE company sheet; the "All Companies" sheet is a consolidated
+ *  query over these rows — edits there update the original company record.
+ *  calculated_expiry_date is ALWAYS actual − 5 calendar days and is computed
+ *  by the data layer (SQL generated column / demo-api) — never trusted
+ *  from the client. Unified Numbers are TEXT to preserve formatting. */
+export interface IcpTrackingRecord {
+  id: string;
+  company_id: string;
+  /** live company name (joined) with the stored snapshot as fallback */
+  company_name: string;
+  /** optional link to the employee directory (unmatched ICP rows stay null) */
+  employee_id: string | null;
+  employee_name: string;
+  arabic_name: string | null;
+  /** UID — stored as TEXT, never a number (PRD §4.2) */
+  unified_number: string;
+  profession: string | null;
+  nationality: string | null;
+  /** actual ICP expiry (YYYY-MM-DD) — null = "No Expiry Date" (no alerts) */
+  actual_icp_expiry_date: string | null;
+  /** actual − 5 calendar days (data-layer computed; notification start date) */
+  calculated_expiry_date: string | null;
+  /** ICP status token (ACTIVE / USED / …) */
+  icp_status: string | null;
+  branch_id: string | null;
+  /** live branch name (joined) with snapshot fallback */
+  branch_name: string | null;
+  /** user-typed worker class */
+  class: string | null;
+  tracking_status: IcpTrackingStatus;
+  appointment_date: string | null;
+  appointment_booked_by_name: string | null;
+  appointment_booked_at: string | null;
+  /** manual numeric fields (ILOE / WHI) */
+  iloe: number | null;
+  whi: number | null;
+  icp_id: string | null;
+  total_expenses: number | null;
+  /** stamped when Emirates ID Received */
+  completed_at: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Add / edit payload for save_icp_record. Only company + name + status are
+ *  required; everything else is optional. expected_updated_at enables
+ *  optimistic-concurrency (a mismatch = someone else edited first). */
+export interface IcpRecordInput {
+  id?: string;
+  company_id: string;
+  employee_id?: string | null;
+  employee_name: string;
+  arabic_name?: string | null;
+  unified_number?: string | null;
+  profession?: string | null;
+  nationality?: string | null;
+  actual_icp_expiry_date?: string | null;
+  icp_status?: string | null;
+  branch_id?: string | null;
+  class?: string | null;
+  tracking_status: IcpTrackingStatus;
+  appointment_date?: string | null;
+  iloe?: number | null;
+  whi?: number | null;
+  icp_id?: string | null;
+  total_expenses?: number | null;
+  /** the updated_at the editor last saw — mismatch rejects the save */
+  expected_updated_at?: string | null;
+}
+
+/** One parsed block of an ICP paste / Excel row (PRD §4.2 output shape).
+ *  warnings never block an import; errors do. raw keeps the source block. */
+export interface IcpParsedRow {
+  employee_name: string;
+  arabic_name: string | null;
+  unified_number: string;
+  profession: string | null;
+  actual_icp_expiry_date: string | null;
+  nationality: string | null;
+  icp_status: string | null;
+  warnings: string[];
+  errors: string[];
+  raw: string;
+}
+
+/** Import audit batch (PRD §4.4). */
+export interface IcpImportBatch {
+  id: string;
+  company_id: string;
+  company_name: string;
+  source: 'icp_paste' | 'excel';
+  imported_by_name: string | null;
+  imported_at: string;
+  total_detected: number;
+  successful: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  /** original pasted text (audited verbatim) */
+  source_text: string;
+  /** JSON summary of per-row outcomes */
+  results_json: string;
+}
+
+/** Append-only appointment history (PRD §6.3). */
+export interface IcpAppointment {
+  id: string;
+  record_id: string;
+  appointment_date: string;
+  booked_at: string;
+  booked_by_name: string | null;
+  previous_appointment_date: string | null;
+  status: 'booked' | 'rescheduled' | 'cancelled' | 'completed';
+  cancellation_reason: string | null;
+  notes: string | null;
+}
+
+/** Append-only change history (audit trail, PRD §9.1 icp_tracking_history). */
+export interface IcpHistoryEntry {
+  id: string;
+  record_id: string;
+  employee_name: string;
+  summary: string;
+  changed_by_name: string | null;
+  changed_at: string;
+}
+
+/** Idempotency log for the hourly notification engine (PRD §7.4):
+ *  one row per record × recipient × hourly cycle — the PK IS the cycle key. */
+export interface IcpNotificationLog {
+  id: string;
+  record_id: string;
+  profile_id: string;
+  cycle_key: string;
+  created_at: string;
+  delivered_at: string | null;
+}
+
+/** Result of committing an ICP import batch. */
+export interface IcpImportResult {
+  batch: IcpImportBatch;
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+}
 
 /** Per-admin permission map: every sidebar menu key plus the permission-only
  *  extras (EXTRA_PERMISSIONS in lib/menus.ts — e.g. employees_all_branches). */
@@ -1227,6 +1387,10 @@ export type RealtimeTable =
   | 'medicine'
   | 'medicine_record'
   | 'legal_document'
+  | 'icp_tracking_record'
+  | 'icp_import_batch'
+  | 'icp_appointment'
+  | 'icp_history'
   | 'site_transfer'
   | 'company'
   | 'card_type'

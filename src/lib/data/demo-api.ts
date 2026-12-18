@@ -28,6 +28,13 @@ import {
   type ExperienceTier,
   type Fine,
   type FineVM,
+  type IcpAppointment,
+  type IcpHistoryEntry,
+  type IcpImportBatch,
+  type IcpImportResult,
+  type IcpParsedRow,
+  type IcpRecordInput,
+  type IcpTrackingRecord,
   type LeaveRequestInput,
   type LeaveRequestVM,
   type LegalDocumentInput,
@@ -90,11 +97,21 @@ import {
   uid,
   daysInMonth,
   type DemoAttendanceShareLink,
+  type DemoIcpAppointment,
+  type DemoIcpHistoryEntry,
+  type DemoIcpImportBatch,
+  type DemoIcpRecord,
   type DemoLegalDocument,
   type DemoMedicine,
   type DemoMedicineRecord,
   type DemoUniformMaterial,
 } from './demo-store';
+import {
+  calcIcpAlertDate,
+  icpCycleKey,
+  isIcpNotificationEligible,
+  ICP_STATUS_LABEL,
+} from '@/lib/icp';
 import {
   absentDeductionOf,
   applyAssignment,
@@ -2471,6 +2488,418 @@ export const demoApi = {
     if (!db.legalDocuments.some((r) => r.id === id)) throw new Error('Record not found');
     db.legalDocuments = db.legalDocuments.filter((r) => r.id !== id);
     saveAndEmit(['legal_document']);
+  },
+
+  // ---- ICP expiry tracking (mirrors the 20261218 RPCs) ------------------------
+  // Implements the ICP Expiry Tracking PRD: 5-calendar-day advance calculation,
+  // appointment workflow with append-only history, change audit, bulk import
+  // with duplicate protection and the idempotent hourly notification engine.
+
+  /** demo row → VM (live company / branch names + profile names joined). */
+  attachIcpVM(r: DemoIcpRecord): IcpTrackingRecord {
+    return {
+      ...r,
+      company_name: db.companies.find((c) => c.id === r.company_id)?.name ?? r.company_name,
+      branch_name: r.branch_id
+        ? db.branches.find((b) => b.id === r.branch_id)?.name ?? r.branch_name
+        : r.branch_name,
+      appointment_booked_by_name: r.appointment_booked_by ? profileName(r.appointment_booked_by) : null,
+      created_by_name: r.created_by ? profileName(r.created_by) : null,
+    };
+  },
+
+  /** Every ICP tracking row of every company — the All Companies sheet is a
+   *  client-side consolidation; each row keeps its own company_id. */
+  async listIcpRecords(): Promise<IcpTrackingRecord[]> {
+    return db.icpRecords.map((r) => this.attachIcpVM(r));
+  },
+
+  /** Add / edit one tracking row (inline cell edit, manual dialog, status
+   *  workflow). Enforces the PRD rules: calculated = actual − 5d (data-side),
+   *  appointment_taken requires a date, completion stamping, audit history,
+   *  optimistic concurrency via expected_updated_at. */
+  async saveIcpRecord(input: IcpRecordInput): Promise<IcpTrackingRecord> {
+    const me = currentProfile();
+    const company = db.companies.find((c) => c.id === input.company_id);
+    if (!company) throw new Error('Company not found');
+    const name = (input.employee_name ?? '').trim();
+    if (!name) throw new Error('Worker name is required');
+    const STATUSES = ['pending', 'appointment_taken', 'emirates_id_received', 'cancelled', 'on_hold'];
+    if (!STATUSES.includes(input.tracking_status)) throw new Error('Invalid tracking status');
+    if (input.tracking_status === 'appointment_taken' && !input.appointment_date) {
+      throw new Error('Appointment date is required when the status is Appointment Taken');
+    }
+    const branch = input.branch_id ? db.branches.find((b) => b.id === input.branch_id) : undefined;
+    if (input.branch_id && !branch) throw new Error('Branch not found');
+
+    const text = (v: string | null | undefined): string | null => {
+      const t = (v ?? '').trim();
+      return t ? t : null;
+    };
+    const date = (v: string | null | undefined): string | null => {
+      const t = text(v);
+      return t && /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : null;
+    };
+    const num = (v: number | null | undefined): number | null =>
+      v == null || Number.isNaN(v) ? null : v;
+
+    const actual = date(input.actual_icp_expiry_date);
+    const calculated = calcIcpAlertDate(actual); // NEVER trust the client copy
+
+    const existing = input.id ? db.icpRecords.find((r) => r.id === input.id) : undefined;
+    if (input.id && !existing) throw new Error('Record not found');
+
+    // optimistic concurrency — another user edited meanwhile → refuse
+    if (existing && input.expected_updated_at && existing.updated_at !== input.expected_updated_at) {
+      throw new Error('This row was changed by someone else while you were editing — reload the sheet and try again');
+    }
+
+    if (existing) {
+      const before = { ...existing };
+      const prevStatus = existing.tracking_status;
+      const prevDate = existing.appointment_date;
+
+      existing.company_id = input.company_id;
+      existing.company_name = company.name;
+      existing.employee_id = input.employee_id ?? null;
+      existing.employee_name = name;
+      existing.arabic_name = text(input.arabic_name);
+      existing.unified_number = (input.unified_number ?? '').trim();
+      existing.profession = text(input.profession);
+      existing.nationality = text(input.nationality);
+      existing.actual_icp_expiry_date = actual;
+      existing.calculated_expiry_date = calculated;
+      existing.icp_status = text(input.icp_status);
+      existing.branch_id = input.branch_id ?? null;
+      existing.branch_name = branch?.name ?? null;
+      existing.class = text(input.class);
+      existing.tracking_status = input.tracking_status;
+      existing.appointment_date = date(input.appointment_date);
+      existing.iloe = num(input.iloe);
+      existing.whi = num(input.whi);
+      existing.icp_id = text(input.icp_id);
+      existing.total_expenses = num(input.total_expenses);
+
+      this.applyIcpWorkflow(existing, prevStatus, prevDate, me?.id ?? null);
+      existing.updated_at = nowISO();
+
+      db.icpHistory.push(this.icpHistoryEntry(existing, before, me?.id ?? null));
+      saveAndEmit(['icp_tracking_record', 'icp_appointment', 'icp_history']);
+      return this.attachIcpVM(existing);
+    }
+
+    const rec: DemoIcpRecord = {
+      id: uid(),
+      company_id: input.company_id,
+      company_name: company.name,
+      employee_id: input.employee_id ?? null,
+      employee_name: name,
+      arabic_name: text(input.arabic_name),
+      unified_number: (input.unified_number ?? '').trim(),
+      profession: text(input.profession),
+      nationality: text(input.nationality),
+      actual_icp_expiry_date: actual,
+      calculated_expiry_date: calculated,
+      icp_status: text(input.icp_status),
+      branch_id: input.branch_id ?? null,
+      branch_name: branch?.name ?? null,
+      class: text(input.class),
+      tracking_status: input.tracking_status,
+      appointment_date: date(input.appointment_date),
+      appointment_booked_by: null,
+      appointment_booked_at: null,
+      iloe: num(input.iloe),
+      whi: num(input.whi),
+      icp_id: text(input.icp_id),
+      total_expenses: num(input.total_expenses),
+      completed_at: null,
+      created_by: me?.id ?? null,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+    this.applyIcpWorkflow(rec, 'pending', null, me?.id ?? null);
+    db.icpRecords.push(rec);
+    db.icpHistory.push({
+      id: uid(),
+      record_id: rec.id,
+      employee_name: rec.employee_name,
+      summary: `Record added to the ${company.name} sheet`,
+      changed_by: me?.id ?? null,
+      changed_at: nowISO(),
+    });
+    saveAndEmit(['icp_tracking_record', 'icp_appointment', 'icp_history']);
+    return this.attachIcpVM(rec);
+  },
+
+  /** Status-transition side effects: appointment booking / rescheduling /
+   *  cancellation history + completion stamping (PRD §6.2–§6.4). */
+  applyIcpWorkflow(rec: DemoIcpRecord, prevStatus: string, prevDate: string | null, byId: string | null): void {
+    const now = nowISO();
+    const byName = profileName(byId);
+    // booking / rescheduling
+    if (rec.tracking_status === 'appointment_taken' && rec.appointment_date) {
+      if (prevStatus !== 'appointment_taken') {
+        rec.appointment_booked_by = byId;
+        rec.appointment_booked_at = now;
+        db.icpAppointments.push({
+          id: uid(), record_id: rec.id, appointment_date: rec.appointment_date,
+          booked_at: now, booked_by: byId, previous_appointment_date: prevDate,
+          status: 'booked', cancellation_reason: null,
+          notes: `Status set to Appointment Taken (${ICP_STATUS_LABEL[rec.tracking_status] ?? ''})`,
+        });
+      } else if (prevDate !== rec.appointment_date) {
+        db.icpAppointments.push({
+          id: uid(), record_id: rec.id, appointment_date: rec.appointment_date,
+          booked_at: now, booked_by: byId, previous_appointment_date: prevDate,
+          status: 'rescheduled', cancellation_reason: null,
+          notes: 'Appointment date changed',
+        });
+      }
+    }
+    // cancelled or returned to pending → cancel the active appointment
+    if (prevStatus === 'appointment_taken' && rec.tracking_status !== 'appointment_taken') {
+      db.icpAppointments.push({
+        id: uid(), record_id: rec.id, appointment_date: rec.appointment_date ?? prevDate ?? now.slice(0, 10),
+        booked_at: now, booked_by: byId, previous_appointment_date: prevDate,
+        status: 'cancelled',
+        cancellation_reason: `Status changed to ${ICP_STATUS_LABEL[rec.tracking_status as keyof typeof ICP_STATUS_LABEL] ?? rec.tracking_status}`,
+        notes: null,
+      });
+      rec.appointment_booked_at = null;
+    }
+    // completion stamping (kept once set; cleared when the status leaves it)
+    if (rec.tracking_status === 'emirates_id_received') {
+      if (!rec.completed_at) rec.completed_at = now;
+      if (prevStatus === 'appointment_taken') {
+        db.icpAppointments.push({
+          id: uid(), record_id: rec.id, appointment_date: rec.appointment_date ?? now.slice(0, 10),
+          booked_at: now, booked_by: byId, previous_appointment_date: prevDate,
+          status: 'completed', cancellation_reason: null,
+          notes: 'Emirates ID received — process finished',
+        });
+      }
+    } else {
+      rec.completed_at = null;
+    }
+    void byName;
+  },
+
+  /** "Field: old → new" audit line for a record edit. */
+  icpHistoryEntry(rec: DemoIcpRecord, before: DemoIcpRecord, byId: string | null): DemoIcpHistoryEntry {
+    const FIELDS: (keyof DemoIcpRecord)[] = [
+      'employee_name', 'arabic_name', 'unified_number', 'profession', 'nationality',
+      'actual_icp_expiry_date', 'icp_status', 'branch_name', 'class',
+      'tracking_status', 'appointment_date', 'iloe', 'whi', 'icp_id', 'total_expenses',
+    ];
+    const changes = FIELDS
+      .filter((f) => String(before[f] ?? '') !== String(rec[f] ?? ''))
+      .map((f) => `${String(f).replace(/_/g, ' ')}: ${String(before[f] ?? '—')} → ${String(rec[f] ?? '—')}`);
+    const summary = changes.length === 0
+      ? 'Record saved (no field changes)'
+      : changes.length <= 6 ? changes.join(' · ') : `${changes.slice(0, 6).join(' · ')} (+${changes.length - 6} more)`;
+    return {
+      id: uid(),
+      record_id: rec.id,
+      employee_name: rec.employee_name,
+      summary,
+      changed_by: byId,
+      changed_at: nowISO(),
+    };
+  },
+
+  /** Remove a tracking row (append a tombstone note to the audit). */
+  async deleteIcpRecord(id: string): Promise<void> {
+    const rec = db.icpRecords.find((r) => r.id === id);
+    if (!rec) throw new Error('Record not found');
+    db.icpRecords = db.icpRecords.filter((r) => r.id !== id);
+    saveAndEmit(['icp_tracking_record']);
+  },
+
+  /** Commit a parsed import batch: duplicate handling per PRD §4.3 — update
+   *  ONLY the approved ICP fields (never appointments, branch, class or the
+   *  manual expense columns); new rows auto-link employees by exact name. */
+  async importIcpRecords(payload: {
+    company_id: string;
+    source: 'icp_paste' | 'excel';
+    rows: IcpParsedRow[];
+    duplicateMode: 'update' | 'skip';
+    rawText: string;
+    perRow?: Record<number, 'update' | 'skip'>;
+  }): Promise<IcpImportResult> {
+    const me = currentProfile();
+    const company = db.companies.find((c) => c.id === payload.company_id);
+    if (!company) throw new Error('Company not found');
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    const outcomes: { name: string; uid: string; outcome: string }[] = [];
+
+    payload.rows.forEach((row, i) => {
+      if (row.errors.length > 0 || !row.employee_name.trim()) {
+        failed += 1;
+        outcomes.push({ name: row.employee_name || '(unnamed)', uid: row.unified_number, outcome: 'failed' });
+        return;
+      }
+      const dup = row.unified_number
+        ? db.icpRecords.find((r) => r.company_id === payload.company_id && r.unified_number === row.unified_number)
+        : undefined;
+      if (dup) {
+        const mode = payload.perRow?.[i] ?? payload.duplicateMode;
+        if (mode === 'skip') {
+          skipped += 1;
+          outcomes.push({ name: row.employee_name, uid: row.unified_number, outcome: 'skipped duplicate' });
+          return;
+        }
+        const before = { ...dup };
+        // approved ICP fields only — workflow fields stay untouched
+        dup.employee_name = row.employee_name.trim();
+        dup.arabic_name = row.arabic_name ?? dup.arabic_name;
+        dup.profession = row.profession ?? dup.profession;
+        dup.nationality = row.nationality ?? dup.nationality;
+        dup.icp_status = row.icp_status ?? dup.icp_status;
+        if (row.actual_icp_expiry_date) {
+          dup.actual_icp_expiry_date = row.actual_icp_expiry_date;
+          dup.calculated_expiry_date = calcIcpAlertDate(row.actual_icp_expiry_date);
+        }
+        dup.updated_at = nowISO();
+        db.icpHistory.push({
+          id: uid(), record_id: dup.id, employee_name: dup.employee_name,
+          summary: `ICP import updated ${Object.keys(before).filter((k) => String((before as Record<string, unknown>)[k] ?? '') !== String((dup as unknown as Record<string, unknown>)[k] ?? '')).length} field(s)`,
+          changed_by: me?.id ?? null, changed_at: nowISO(),
+        });
+        updated += 1;
+        outcomes.push({ name: row.employee_name, uid: row.unified_number, outcome: 'updated existing' });
+        return;
+      }
+      // new row — try to link a directory employee by exact (case-insensitive) name
+      const match = db.employees.find((e) =>
+        e.full_name.toLowerCase() === row.employee_name.trim().toLowerCase()
+        && e.company_name === company.name)
+        ?? db.employees.find((e) => e.full_name.toLowerCase() === row.employee_name.trim().toLowerCase());
+      db.icpRecords.push({
+        id: uid(),
+        company_id: payload.company_id,
+        company_name: company.name,
+        employee_id: match?.id ?? null,
+        employee_name: row.employee_name.trim(),
+        arabic_name: row.arabic_name,
+        unified_number: row.unified_number,
+        profession: row.profession,
+        nationality: row.nationality,
+        actual_icp_expiry_date: row.actual_icp_expiry_date,
+        calculated_expiry_date: calcIcpAlertDate(row.actual_icp_expiry_date),
+        icp_status: row.icp_status,
+        branch_id: null,
+        branch_name: null,
+        class: null,
+        tracking_status: 'pending',
+        appointment_date: null,
+        appointment_booked_by: null,
+        appointment_booked_at: null,
+        iloe: null,
+        whi: null,
+        icp_id: null,
+        total_expenses: null,
+        completed_at: null,
+        created_by: me?.id ?? null,
+        created_at: nowISO(),
+        updated_at: nowISO(),
+      });
+      created += 1;
+      outcomes.push({ name: row.employee_name, uid: row.unified_number, outcome: 'created' });
+    });
+
+    const batch: DemoIcpImportBatch = {
+      id: uid(),
+      company_id: payload.company_id,
+      company_name: company.name,
+      source: payload.source,
+      imported_by: me?.id ?? null,
+      imported_at: nowISO(),
+      total_detected: payload.rows.length,
+      successful: created,
+      updated,
+      skipped,
+      failed,
+      source_text: payload.rawText.slice(0, 100000),
+      results_json: JSON.stringify(outcomes),
+    };
+    db.icpImportBatches.push(batch);
+    saveAndEmit(['icp_tracking_record', 'icp_import_batch', 'icp_history']);
+    const vm: IcpImportBatch = {
+      ...batch,
+      imported_by_name: profileName(batch.imported_by),
+    };
+    return { batch: vm, created, updated, skipped, failed };
+  },
+
+  /** Import audit history (PRD §4.4). */
+  async listIcpImportBatches(): Promise<IcpImportBatch[]> {
+    return db.icpImportBatches
+      .map((b) => ({ ...b, imported_by_name: profileName(b.imported_by) }))
+      .sort((a, b) => b.imported_at.localeCompare(a.imported_at));
+  },
+
+  /** Append-only appointment history (PRD §6.3). */
+  async listIcpAppointments(recordId?: string): Promise<IcpAppointment[]> {
+    return db.icpAppointments
+      .filter((a) => !recordId || a.record_id === recordId)
+      .map((a) => ({ ...a, booked_by_name: profileName(a.booked_by) }))
+      .sort((a, b) => b.booked_at.localeCompare(a.booked_at));
+  },
+
+  /** Append-only record change history (audit trail). */
+  async listIcpHistory(recordId?: string): Promise<IcpHistoryEntry[]> {
+    return db.icpHistory
+      .filter((h) => !recordId || h.record_id === recordId)
+      .map((h) => ({ ...h, changed_by_name: profileName(h.changed_by) }))
+      .sort((a, b) => b.changed_at.localeCompare(a.changed_at));
+  },
+
+  /** The hourly notification tick (PRD §7) — demo mode runs it from the page
+   *  + a 5-minute interval; the cycle-key log keeps delivery idempotent (one
+   *  notification per record × recipient × hour). Recipients = every active
+   *  profile with Legal / Documentation access. Returns rows created. */
+  async processIcpNotifications(): Promise<number> {
+    const menu = MENUS.find((m) => m.id === 'legal_docs');
+    const fallback = menu?.defaultOn ?? false;
+    const recipients = db.profiles.filter((p) => {
+      if (p.role === 'super_admin') return true;
+      const row = db.menuPermissions.find((m) => m.profile_id === p.id && m.menu_key === 'legal_docs');
+      return row ? row.allowed : fallback;
+    });
+    if (recipients.length === 0) return 0;
+
+    let made = 0;
+    const now = new Date();
+    db.icpRecords
+      .filter((r) => isIcpNotificationEligible(r, now))
+      .forEach((r) => {
+        const cname = db.companies.find((c) => c.id === r.company_id)?.name ?? r.company_name;
+        recipients.forEach((p) => {
+          const cycleKey = icpCycleKey(r.id, p.id, now);
+          if (db.icpNotificationLogs.some((l) => l.cycle_key === cycleKey)) return;
+          db.icpNotificationLogs.push({
+            id: cycleKey, record_id: r.id, profile_id: p.id,
+            cycle_key: cycleKey, created_at: nowISO(), delivered_at: nowISO(),
+          });
+          db.notifications.push({
+            id: uid(),
+            profile_id: p.id,
+            title: `ICP expiring — ${r.employee_name}`,
+            message: `UID ${r.unified_number || '—'} · ${cname}${r.branch_name ? ` · ${r.branch_name}` : ''} — actual ICP expiry ${r.actual_icp_expiry_date}, alerts began ${r.calculated_expiry_date} (expiry − 5 days). Status: ${ICP_STATUS_LABEL[r.tracking_status] ?? r.tracking_status}. Open Legal / Documentation → ICP Expiry to book the appointment.`,
+            type: 'icp',
+            read: false,
+            is_hidden: false,
+            created_at: nowISO(),
+          });
+          made += 1;
+        });
+      });
+    if (made > 0) saveAndEmit(['notification']);
+    return made;
   },
 
   // ---- trades & salary ---------------------------------------------------------

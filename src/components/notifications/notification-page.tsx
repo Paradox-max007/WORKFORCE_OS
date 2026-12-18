@@ -70,12 +70,13 @@ const MONTH_OPTIONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', '
 const CURRENT_YEAR = new Date().getFullYear();
 const YEAR_OPTIONS = [CURRENT_YEAR - 2, CURRENT_YEAR - 1, CURRENT_YEAR, CURRENT_YEAR + 1, CURRENT_YEAR + 2];
 
-/** Colored dot per notification type (request = brand, warning = amber, fine = rose, termination = red) */
+/** Colored dot per notification type (request = brand, warning = amber, fine = rose, termination = red, icp = sky) */
 const TYPE_DOT: Record<Notification['type'], string> = {
   request: 'bg-brand',
   warning: 'bg-amber-500',
   fine: 'bg-rose-500',
   termination: 'bg-red-500',
+  icp: 'bg-sky-500',
 };
 
 const DOC_BTN = 'size-8 text-muted-foreground transition-colors hover:bg-brand/10 hover:text-brand';

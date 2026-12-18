@@ -1,0 +1,1013 @@
+'use client';
+
+// ============================================================================
+// PULSE Workforce OS — ICP Expiry Management (Legal / Documentation)
+// ----------------------------------------------------------------------------
+// The editable tracking spreadsheet of the ICP Expiry Tracking PRD:
+//   • six live dashboard cards (Total / Expiring Soon / Pending / Appointment
+//     Taken / Emirates ID Received / Expired);
+//   • an "All Companies" consolidated sheet + one sheet per company (tabs
+//     below the table, like an Excel workbook). Editing in All Companies
+//     updates the ORIGINAL company record (rows keep their company_id);
+//   • 16 PRD columns with inline cell editing, keyboard flow (Enter = save &
+//     move down, Tab = save & move right, Escape = cancel), Ctrl+Z / Ctrl+Y
+//     undo-redo, Ctrl+S save nudge, column resize + hide/show, sortable
+//     headers (default = the PRD §5.2 priority) and Excel-style cell borders;
+//   • PRD §5.4 row colour coding and the §6 appointment workflow (booking an
+//     appointment requires a date — the mandatory-date dialog stamps the
+//     booker + time and stops the hourly reminders);
+//   • exports: Excel (Unicode-safe incl. Arabic) + landscape PDF;
+//   • the hourly notification engine ticks on mount + every 5 minutes
+//     (idempotent per record × recipient × hour — PRD §7).
+// ============================================================================
+
+import {
+  CalendarClock, CheckCircle2, Clock, Columns3, Download, Eye, FileSpreadsheet,
+  FilePlus2, History, Layers, Loader2, Pencil, Plus, Search, Sheet,
+  TriangleAlert, Trash2, X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { EmptyState, SkeletonRows, StatCard } from '@/components/shared/primitives';
+import { dataApi, isDemoMode } from '@/lib/data';
+import { exportIcpExcel, exportIcpPdf } from '@/lib/icp-export';
+import {
+  ICP_TRACKING_STATUSES, icpDaysLeft, icpRowTone, icpSortBucket,
+} from '@/lib/icp';
+import { fmtDate } from '@/lib/format';
+import { cn } from '@/lib/utils';
+import { useRealtimeVersion } from '@/store/realtime';
+import type {
+  Branch, Company, EmployeeVM, IcpTrackingRecord, IcpTrackingStatus,
+} from '@/lib/types';
+import { IcpImportDialog } from './icp-import-dialog';
+import { IcpRecordDialog } from './icp-record-dialog';
+
+// ---------------------------------------------------------------------------
+// Column model (PRD §3.1 — the 16 default columns)
+// ---------------------------------------------------------------------------
+interface IcpCol {
+  key: keyof IcpTrackingRecord | 'no';
+  label: string;
+  w: number;
+  /** editable inline */
+  edit?: 'text' | 'date' | 'number';
+  /** rendered as a select without opening the editor */
+  select?: 'status' | 'branch';
+  sortable?: boolean;
+  /** cannot be hidden */
+  locked?: boolean;
+}
+
+const ICP_COLS: IcpCol[] = [
+  { key: 'no', label: 'NO', w: 52, locked: true },
+  { key: 'employee_name', label: 'WORKERS NAME', w: 190, edit: 'text', sortable: true, locked: true },
+  { key: 'arabic_name', label: 'ARABIC NAME', w: 160, edit: 'text', sortable: true },
+  { key: 'actual_icp_expiry_date', label: 'ACTUAL ICP EXPIRY', w: 140, edit: 'date', sortable: true },
+  { key: 'calculated_expiry_date', label: 'EXPIRY DATE (−5d)', w: 140, sortable: true },
+  { key: 'unified_number', label: 'UID NUMBER', w: 120, edit: 'text', sortable: true },
+  { key: 'nationality', label: 'NATIONALITY', w: 110, edit: 'text', sortable: true },
+  { key: 'icp_status', label: 'ICP STATUS', w: 100, edit: 'text', sortable: true },
+  { key: 'branch_name', label: 'BRANCH', w: 140, select: 'branch', sortable: true },
+  { key: 'class', label: 'CLASS', w: 76, edit: 'text', sortable: true },
+  { key: 'tracking_status', label: 'STATUS / BOOKED', w: 190, select: 'status', sortable: true },
+  { key: 'appointment_date', label: 'APPOINTMENT DATE', w: 150, edit: 'date', sortable: true },
+  { key: 'iloe', label: 'ILOE', w: 80, edit: 'number', sortable: true },
+  { key: 'whi', label: 'WHI', w: 80, edit: 'number', sortable: true },
+  { key: 'icp_id', label: 'ICP ID', w: 110, edit: 'text', sortable: true },
+  { key: 'total_expenses', label: 'TOTAL EXPENSES', w: 130, edit: 'number', sortable: true },
+];
+
+const ALL_SHEET = '__all__';
+const COLS_STORAGE_KEY = 'pulse_icp_sheet_cols_v1';
+const CHUNK = 100;
+
+type ViewFilter = 'all' | 'expiring' | 'pending' | 'appointment' | 'completed' | 'expired';
+
+/** editing cell coordinates */
+interface CellRef { rowId: string; colKey: string }
+/** one undoable cell change */
+interface UndoEntry { recordId: string; field: string; prev: unknown; next: unknown }
+
+const todayYMD = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// ============================================================================
+// The page
+// ============================================================================
+export function IcpTrackerPage() {
+  const version = useRealtimeVersion(['icp_tracking_record', 'icp_import_batch', 'company', 'branch', 'employee']);
+
+  const [records, setRecords] = useState<IcpTrackingRecord[] | null>(null);
+  const [companies, setCompanies] = useState<Company[] | null>(null);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [employees, setEmployees] = useState<EmployeeVM[]>([]);
+
+  // sheet + filters
+  const [sheetId, setSheetId] = useState<string>(ALL_SHEET);
+  const [view, setView] = useState<ViewFilter>('all');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<{ col: string; dir: 'asc' | 'desc' } | null>(null);
+
+  // spreadsheet chrome
+  const [widths, setWidths] = useState<Record<string, number>>({});
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [visibleCount, setVisibleCount] = useState(CHUNK);
+
+  // editing
+  const [editor, setEditor] = useState<CellRef | null>(null);
+  const [active, setActive] = useState<CellRef | null>(null);
+  const undoRef = useRef<UndoEntry[]>([]);
+  const redoRef = useRef<UndoEntry[]>([]);
+
+  // dialogs
+  const [importMode, setImportMode] = useState<'paste' | 'excel' | null>(null);
+  const [manualTarget, setManualTarget] = useState<{ mode: 'create' | 'edit'; record?: IcpTrackingRecord } | null>(null);
+  const [viewing, setViewing] = useState<IcpTrackingRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<IcpTrackingRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [booking, setBooking] = useState<IcpTrackingRecord | null>(null);
+  const [bookingDate, setBookingDate] = useState(todayYMD());
+  const [savingCell, setSavingCell] = useState(false);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loading = records === null || companies === null;
+
+  // ---- data ----------------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [recs, comps, brs, emps] = await Promise.all([
+        dataApi.listIcpRecords(),
+        dataApi.listCompanies(),
+        dataApi.listBranches().catch(() => [] as Branch[]),
+        dataApi.listEmployees().catch(() => [] as EmployeeVM[]),
+      ]);
+      if (!cancelled) {
+        setRecords(recs);
+        setCompanies(comps);
+        setBranches(brs);
+        setEmployees(emps);
+      }
+    })().catch(() => { if (!cancelled) { setRecords([]); setCompanies([]); } });
+    return () => { cancelled = true; };
+  }, [version]);
+
+  // ---- hourly notification tick (idempotent; demo runs it client-side) ----
+  useEffect(() => {
+    const tick = () => { void dataApi.processIcpNotifications().catch(() => undefined); };
+    tick();
+    const iv = setInterval(tick, 5 * 60 * 1000);
+    return () => clearInterval(iv);
+  }, []);
+
+  // ---- persisted column chrome ----------------------------------------------
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(COLS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { widths?: Record<string, number>; hidden?: string[] };
+        if (parsed.widths) setWidths(parsed.widths);
+        if (parsed.hidden) setHidden(parsed.hidden);
+      }
+    } catch { /* ignore corrupted chrome */ }
+  }, []);
+
+  const persistChrome = useCallback((w: Record<string, number>, h: string[]) => {
+    try { localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify({ widths: w, hidden: h })); } catch { /* ignore */ }
+  }, []);
+
+  const colWidth = (col: IcpCol): number => widths[col.key as string] ?? col.w;
+  const setColWidth = (key: string, w: number) => {
+    setWidths((prev) => {
+      const next = { ...prev, [key]: w };
+      persistChrome(next, hidden);
+      return next;
+    });
+  };
+  const toggleCol = (key: string) => {
+    setHidden((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      persistChrome(widths, next);
+      return next;
+    });
+  };
+
+  const cols = useMemo(() => ICP_COLS.filter((c) => !hidden.includes(c.key as string)), [hidden]);
+
+  // ---- derived sheet data -----------------------------------------------------
+  const allCompanies = sheetId === ALL_SHEET;
+  const sheetRecords = useMemo(
+    () => (records ?? []).filter((r) => allCompanies || r.company_id === sheetId),
+    [records, sheetId, allCompanies],
+  );
+
+  const stats = useMemo(() => {
+    const unresolved = sheetRecords.filter((r) => r.tracking_status !== 'emirates_id_received' && r.tracking_status !== 'cancelled');
+    return {
+      total: sheetRecords.length,
+      expiring: unresolved.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d >= 0 && d <= 5; }).length,
+      pending: sheetRecords.filter((r) => r.tracking_status === 'pending').length,
+      appointment: sheetRecords.filter((r) => r.tracking_status === 'appointment_taken').length,
+      received: sheetRecords.filter((r) => r.tracking_status === 'emirates_id_received').length,
+      expired: unresolved.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d < 0; }).length,
+    };
+  }, [sheetRecords]);
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = sheetRecords.filter((r) => {
+      if (view === 'expiring') {
+        if (r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return false;
+        const d = icpDaysLeft(r.actual_icp_expiry_date);
+        if (d === null || d < 0 || d > 5) return false;
+      } else if (view === 'expired') {
+        if (r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return false;
+        const d = icpDaysLeft(r.actual_icp_expiry_date);
+        if (d === null || d >= 0) return false;
+      } else if (view !== 'all') {
+        const map: Record<string, IcpTrackingStatus> = {
+          pending: 'pending', appointment: 'appointment_taken', completed: 'emirates_id_received',
+        };
+        if (r.tracking_status !== map[view]) return false;
+      }
+      if (!q) return true;
+      return [
+        r.employee_name, r.arabic_name, r.unified_number, r.nationality,
+        r.profession, r.icp_status, r.icp_id, r.class, r.branch_name, r.company_name,
+      ].some((v) => (v ?? '').toLowerCase().includes(q));
+    });
+
+    if (sort) {
+      const dir = sort.dir === 'asc' ? 1 : -1;
+      list = [...list].sort((a, b) => {
+        const av = String((a as unknown as Record<string, unknown>)[sort.col] ?? '');
+        const bv = String((b as unknown as Record<string, unknown>)[sort.col] ?? '');
+        return av.localeCompare(bv, undefined, { numeric: true }) * dir;
+      });
+    } else {
+      // PRD §5.2 default priority
+      list = [...list].sort((a, b) => {
+        const ba = icpSortBucket(a); const bb = icpSortBucket(b);
+        if (ba !== bb) return ba - bb;
+        const da = icpDaysLeft(a.actual_icp_expiry_date);
+        const db = icpDaysLeft(b.actual_icp_expiry_date);
+        if (da !== null && db !== null && da !== db) return da - db;
+        if (da === null && db !== null) return 1;
+        if (da !== null && db === null) return -1;
+        return a.employee_name.localeCompare(b.employee_name);
+      });
+    }
+    return list;
+  }, [sheetRecords, search, view, sort]);
+
+  // progressive rendering keeps 10k-row sheets smooth (PRD §8.5)
+  useEffect(() => { setVisibleCount(CHUNK); }, [sheetId, search, view, sort]);
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setVisibleCount((c) => Math.min(c + CHUNK, rows.length));
+      }
+    }, { rootMargin: '400px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [rows.length]);
+
+  const countByCompany = useMemo(() => {
+    const m = new Map<string, number>();
+    (records ?? []).forEach((r) => m.set(r.company_id, (m.get(r.company_id) ?? 0) + 1));
+    return m;
+  }, [records]);
+
+  // ---- saving ----------------------------------------------------------------
+  const buildInput = (r: IcpTrackingRecord, patch: Record<string, unknown>) => ({
+    id: r.id,
+    company_id: r.company_id,
+    employee_id: r.employee_id,
+    employee_name: r.employee_name,
+    arabic_name: r.arabic_name,
+    unified_number: r.unified_number,
+    profession: r.profession,
+    nationality: r.nationality,
+    actual_icp_expiry_date: r.actual_icp_expiry_date,
+    icp_status: r.icp_status,
+    branch_id: r.branch_id,
+    class: r.class,
+    tracking_status: r.tracking_status,
+    appointment_date: r.appointment_date,
+    iloe: r.iloe,
+    whi: r.whi,
+    icp_id: r.icp_id,
+    total_expenses: r.total_expenses,
+    expected_updated_at: r.updated_at,
+    ...patch,
+  });
+
+  /** commit one cell (inline editor / clear / paste). prev is captured for undo. */
+  const commitCell = async (r: IcpTrackingRecord, field: string, value: unknown) => {
+    const prev = (r as unknown as Record<string, unknown>)[field];
+    if (String(prev ?? '') === String(value ?? '')) return true;
+    setSavingCell(true);
+    try {
+      await dataApi.saveIcpRecord(buildInput(r, { [field]: value }) as Parameters<typeof dataApi.saveIcpRecord>[0]);
+      undoRef.current.push({ recordId: r.id, field, prev, next: value });
+      if (undoRef.current.length > 50) undoRef.current.shift();
+      redoRef.current = [];
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save the cell');
+      return false;
+    } finally {
+      setSavingCell(false);
+    }
+  };
+
+  /** status dropdown change — Appointment Taken without a date opens the
+   *  mandatory booking dialog first (PRD §6.2) */
+  const changeStatus = async (r: IcpTrackingRecord, next: IcpTrackingStatus) => {
+    if (next === 'appointment_taken' && !r.appointment_date) {
+      setBooking(r);
+      setBookingDate(todayYMD());
+      return;
+    }
+    await commitCell(r, 'tracking_status', next);
+  };
+
+  const bookAppointment = async () => {
+    if (!booking) return;
+    if (!bookingDate) { toast.error('Pick the appointment date'); return; }
+    setSavingCell(true);
+    try {
+      await dataApi.saveIcpRecord(buildInput(booking, {
+        tracking_status: 'appointment_taken', appointment_date: bookingDate,
+      }) as Parameters<typeof dataApi.saveIcpRecord>[0]);
+      toast.success('Appointment booked', {
+        description: `${booking.employee_name} — ${fmtDate(bookingDate)} · hourly reminders stopped.`,
+      });
+      setBooking(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not book the appointment');
+    } finally {
+      setSavingCell(false);
+    }
+  };
+
+  const undo = async () => {
+    const entry = undoRef.current.pop();
+    if (!entry) { toast.info('Nothing to undo'); return; }
+    const rec = (records ?? []).find((r) => r.id === entry.recordId);
+    if (!rec) { toast.error('The row is gone — cannot undo'); return; }
+    const ok = await commitCell(rec, entry.field, entry.prev);
+    if (ok) { redoRef.current.push(entry); toast.success('Undone'); }
+  };
+
+  const redo = async () => {
+    const entry = redoRef.current.pop();
+    if (!entry) { toast.info('Nothing to redo'); return; }
+    const rec = (records ?? []).find((r) => r.id === entry.recordId);
+    if (!rec) { toast.error('The row is gone — cannot redo'); return; }
+    const ok = await commitCell(rec, entry.field, entry.next);
+    if (ok) { undoRef.current.push(entry); toast.success('Redone'); }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await dataApi.deleteIcpRecord(deleteTarget.id);
+      toast.success('Record deleted', { description: `${deleteTarget.employee_name} — removed from the ${deleteTarget.company_name} sheet.` });
+      setDeleteTarget(null);
+      if (viewing?.id === deleteTarget.id) setViewing(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not delete the record');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // ---- keyboard (container-level; the inline editor handles its own) ---------
+  const isFormTarget = (t: EventTarget | null): boolean =>
+    t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+
+  const onContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isFormTarget(e.target)) return;
+    const meta = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (meta && k === 'z') { e.preventDefault(); void undo(); return; }
+    if (meta && k === 'y') { e.preventDefault(); void redo(); return; }
+    if (meta && k === 's') { e.preventDefault(); toast.success('All changes are saved', { description: 'Every cell edit saves instantly — no pending changes.' }); return; }
+    if (meta && k === 'c' && active) {
+      const rec = (records ?? []).find((r) => r.id === active.rowId);
+      const v = rec ? String((rec as unknown as Record<string, unknown>)[active.colKey] ?? '') : '';
+      void navigator.clipboard?.writeText(v);
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && active) {
+      const col = ICP_COLS.find((c) => c.key === active.colKey);
+      const rec = (records ?? []).find((r) => r.id === active.rowId);
+      if (col?.edit && rec) { e.preventDefault(); void commitCell(rec, active.colKey, null); }
+    }
+  };
+
+  const onContainerPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (isFormTarget(e.target) || !active) return;
+    const col = ICP_COLS.find((c) => c.key === active.colKey);
+    const rec = (records ?? []).find((r) => r.id === active.rowId);
+    if (!col?.edit || !rec) return;
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain').trim();
+    let value: unknown = text;
+    if (col.edit === 'number') {
+      const n = Number(text.replace(/[, ]/g, ''));
+      value = text === '' || Number.isNaN(n) ? null : n;
+    }
+    void commitCell(rec, active.colKey, value);
+  };
+
+  // ---- move editor (Enter down / Tab right) -----------------------------------
+  const moveEditor = (rowId: string, colKey: string, dRow: number, dCol: number) => {
+    const rIdx = rows.findIndex((r) => r.id === rowId);
+    const cIdx = cols.findIndex((c) => c.key === colKey);
+    const nextRow = rows[rIdx + dRow];
+    let c = cIdx + dCol;
+    let nextCol = cols[c];
+    while (nextCol && !nextCol.edit && dCol !== 0) { c += dCol; nextCol = cols[c]; }
+    if (nextRow && nextCol?.edit) setEditor({ rowId: nextRow.id, colKey: nextCol.key as string });
+    else setEditor(null);
+  };
+
+  // ---- column resize -----------------------------------------------------------
+  const startResize = (e: React.MouseEvent, colKey: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = colWidth(ICP_COLS.find((c) => c.key === colKey)!);
+    const move = (ev: MouseEvent) => {
+      setColWidth(colKey, Math.max(56, Math.round(startW + ev.clientX - startX)));
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
+  const toggleSort = (colKey: string) => {
+    setSort((prev) => {
+      if (!prev || prev.col !== colKey) return { col: colKey, dir: 'asc' };
+      if (prev.dir === 'asc') return { col: colKey, dir: 'desc' };
+      return null; // back to the PRD default priority
+    });
+  };
+
+  const sheetLabel = allCompanies ? 'All Companies' : companies?.find((c) => c.id === sheetId)?.name ?? 'Sheet';
+
+  // ===========================================================================
+  return (
+    <div className="space-y-5">
+      {/* ---- dashboard cards (live values, current sheet scope) ---- */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <StatCard label="Total Records" value={stats.total} icon={<Layers size={18} />} tone="brand" hint={sheetLabel} />
+        <StatCard label="Expiring Soon (≤5d)" value={stats.expiring} icon={<TriangleAlert size={18} />} tone="rose" hint="Inside the alert window" />
+        <StatCard label="Appointments Pending" value={stats.pending} icon={<Clock size={18} />} tone="amber" hint="Still waiting to book" />
+        <StatCard label="Appointment Taken" value={stats.appointment} icon={<CalendarClock size={18} />} tone="cyan" hint="Reminders stopped" />
+        <StatCard label="Emirates ID Received" value={stats.received} icon={<CheckCircle2 size={18} />} tone="emerald" hint="Process finished" />
+        <StatCard label="Expired / Overdue" value={stats.expired} icon={<TriangleAlert size={18} />} tone="rose" hint="Unresolved past expiry" />
+      </div>
+
+      {/* ---- view tabs + search + actions ---- */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs value={view} onValueChange={(v) => setView(v as ViewFilter)}>
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="all">All</TabsTrigger>
+            <TabsTrigger value="expiring">Expiring Soon</TabsTrigger>
+            <TabsTrigger value="pending">Pending</TabsTrigger>
+            <TabsTrigger value="appointment">Appointment Taken</TabsTrigger>
+            <TabsTrigger value="completed">Completed</TabsTrigger>
+            <TabsTrigger value="expired">Expired</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <div className="relative w-full sm:max-w-xs">
+            <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, UID, nationality…"
+              className="h-10 pl-9 pr-9"
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch('')} aria-label="Clear search" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                <X size={14} />
+              </button>
+            )}
+          </div>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button className="h-10 gap-1.5" disabled={loading}>
+                <Plus size={15} /> Add Record
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuLabel className="text-xs">Add to {sheetLabel}</DropdownMenuLabel>
+              <DropdownMenuItem className="gap-2" onClick={() => setImportMode('paste')}>
+                <FilePlus2 size={15} className="text-brand" /> Import from ICP (Bulk Paste)
+              </DropdownMenuItem>
+              <DropdownMenuItem className="gap-2" onClick={() => setImportMode('excel')}>
+                <FileSpreadsheet size={15} className="text-brand" /> Import Excel File
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="gap-2" onClick={() => setManualTarget({ mode: 'create' })}>
+                <Pencil size={15} className="text-brand" /> Add Manually
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" className="h-10 gap-1.5">
+                <Download size={15} /> Export
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem className="gap-2" onClick={() => exportIcpExcel(rows, sheetLabel, allCompanies)}>
+                <FileSpreadsheet size={15} className="text-emerald-500" /> Excel (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem className="gap-2" onClick={() => exportIcpPdf(rows, sheetLabel, allCompanies)}>
+                <Download size={15} className="text-rose-500" /> PDF (landscape)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {/* ---- spreadsheet ---- */}
+      {loading ? <SkeletonRows rows={6} /> : (companies ?? []).length === 0 ? (
+        <EmptyState
+          icon={<Sheet size={22} />}
+          title="No companies yet"
+          description="Companies (and therefore sheets) are created from the Employees form — Add / Edit Employee → Company → Add New Company…"
+        />
+      ) : (
+        <div
+          className="card-glow overflow-hidden rounded-xl border bg-card focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand/40"
+          tabIndex={0}
+          role="grid"
+          aria-label="ICP expiry tracking spreadsheet"
+          onKeyDown={onContainerKeyDown}
+          onPaste={onContainerPaste}
+        >
+          <div className="overflow-x-auto">
+            <Table className="border-border/60 table-fixed [&_td:not(:last-child)]:border-r [&_th:not(:last-child)]:border-r">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {allCompanies && (
+                    <TableHead className="sticky left-0 z-20 w-[150px] bg-card px-3 py-2.5 text-xs uppercase tracking-wide text-muted-foreground">
+                      COMPANY
+                    </TableHead>
+                  )}
+                  {cols.map((col) => {
+                    const isSticky = col.key === 'no' || col.key === 'employee_name';
+                    const leftPad = allCompanies ? 150 : 0;
+                    const stickyLeft = col.key === 'employee_name' ? leftPad + colWidth(ICP_COLS[0]) : leftPad;
+                    return (
+                      <TableHead
+                        key={col.key as string}
+                        style={{ width: colWidth(col), minWidth: colWidth(col), ...(isSticky ? { left: stickyLeft } : {}), ...(col.key === 'no' ? { maxWidth: colWidth(col) } : {}) }}
+                        className={cn(
+                          'group relative select-none px-3 py-2.5 text-xs uppercase tracking-wide text-muted-foreground',
+                          (col.sortable || col.select) && 'cursor-pointer hover:text-foreground',
+                          isSticky && 'sticky z-20 bg-card',
+                          sort?.col === col.key && 'text-foreground',
+                        )}
+                        onClick={() => (col.sortable || col.select) && toggleSort(col.key as string)}
+                        title={col.key === 'calculated_expiry_date' ? 'Auto: actual ICP expiry − 5 calendar days' : undefined}
+                      >
+                        <span className="flex items-center gap-1">
+                          {col.label}
+                          {sort?.col === col.key && (
+                            <span className="text-[9px]">{sort.dir === 'asc' ? '▲' : '▼'}</span>
+                          )}
+                        </span>
+                        <span
+                          role="separator"
+                          aria-label={`Resize ${col.label}`}
+                          onMouseDown={(e) => startResize(e, col.key as string)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize select-none bg-transparent hover:bg-brand/40"
+                        />
+                      </TableHead>
+                    );
+                  })}
+                  <TableHead className="sticky right-0 z-20 w-[92px] bg-card px-3 py-2.5 text-right text-xs uppercase tracking-wide text-muted-foreground">
+                    Actions
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={cols.length + (allCompanies ? 2 : 1)} className="py-14 text-center text-sm text-muted-foreground">
+                      {search || view !== 'all'
+                        ? 'No records match the current filters.'
+                        : 'This sheet is empty — use Add Record to import from ICP or add a worker manually.'}
+                    </TableCell>
+                  </TableRow>
+                )}
+                {rows.slice(0, visibleCount).map((r, i) => {
+                  const tone = icpRowTone(r);
+                  const days = icpDaysLeft(r.actual_icp_expiry_date);
+                  return (
+                    <TableRow key={r.id} className={cn('group', tone.cls)}>
+                      {allCompanies && (
+                        <TableCell className="sticky left-0 z-10 bg-inherit px-3 py-2 text-xs font-medium">
+                          <span className="line-clamp-2 whitespace-normal">{r.company_name}</span>
+                        </TableCell>
+                      )}
+                      {cols.map((col) => {
+                        const key = col.key as string;
+                        const editing = editor?.rowId === r.id && editor.colKey === key;
+                        const isActive = active?.rowId === r.id && active.colKey === key;
+                        const value = (r as unknown as Record<string, unknown>)[col.key as string];
+                        return (
+                          <TableCell
+                            key={key}
+                            onClick={() => {
+                              setActive({ rowId: r.id, colKey: key });
+                              if (col.edit) setEditor({ rowId: r.id, colKey: key });
+                            }}
+                            className={cn(
+                              'px-3 py-2 text-xs',
+                              col.key === 'no' && 'text-muted-foreground tabular-nums',
+                              isActive && !editing && 'ring-1 ring-inset ring-brand/40',
+                              (col.key === 'no' || col.key === 'employee_name') && 'sticky z-10 bg-inherit',
+                              col.key === 'employee_name' && 'font-medium',
+                              col.key === 'unified_number' && 'font-mono tabular-nums',
+                              col.key === 'actual_icp_expiry_date' && days !== null && days < 0 && 'font-semibold text-rose-600 dark:text-rose-400',
+                              col.key === 'calculated_expiry_date' && 'text-muted-foreground',
+                              !!col.edit && 'cursor-text',
+                            )}
+                          >
+                            {col.key === 'no' ? (
+                              i + 1
+                            ) : col.key === 'tracking_status' ? (
+                              <Select value={r.tracking_status} onValueChange={(v) => void changeStatus(r, v as IcpTrackingStatus)}>
+                                <SelectTrigger
+                                  className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
+                                  aria-label={`Status of ${r.employee_name}`}
+                                >
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {ICP_TRACKING_STATUSES.map((s) => (
+                                    <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            ) : col.select === 'branch' ? (
+                              <Select
+                                value={r.branch_id ?? 'none'}
+                                onValueChange={(v) => { void commitCell(r, 'branch_id', v === 'none' ? null : v); }}
+                              >
+                                <SelectTrigger
+                                  className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
+                                  aria-label={`Branch of ${r.employee_name}`}
+                                >
+                                  <SelectValue placeholder="—" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="none">No branch</SelectItem>
+                                  {branches.map((b) => (
+                                    <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            ) : editing ? (
+                              <CellEditor
+                                col={col}
+                                value={value == null ? '' : String(value)}
+                                saving={savingCell}
+                                onCommit={(raw, move) => {
+                                  let v: unknown = raw;
+                                  if (col.edit === 'number') {
+                                    const n = Number(raw.replace(/[, ]/g, ''));
+                                    v = raw === '' || Number.isNaN(n) ? null : n;
+                                  } else if (raw === '') {
+                                    v = null;
+                                  }
+                                  void commitCell(r, key, v).then((ok) => {
+                                    if (ok && move) moveEditor(r.id, key, move[0], move[1]);
+                                    else setEditor(null);
+                                  });
+                                }}
+                                onCancel={() => setEditor(null)}
+                              />
+                            ) : col.key === 'arabic_name' ? (
+                              <span dir="rtl" className="block truncate">{value == null ? '—' : String(value)}</span>
+                            ) : col.edit === 'date' ? (
+                              value == null ? <span className="text-muted-foreground/70">—</span> : fmtDate(String(value), 'dd MMM yy')
+                            ) : value == null || value === '' ? (
+                              <span className="text-muted-foreground/70">—</span>
+                            ) : (
+                              String(value)
+                            )}
+                          </TableCell>
+                        );
+                      })}
+                      <TableCell className="sticky right-0 z-10 bg-inherit px-2 py-2">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button variant="ghost" size="icon" className="size-7" aria-label={`View ${r.employee_name}`} title="View file, appointment & change history" onClick={() => setViewing(r)}>
+                            <Eye size={14} />
+                          </Button>
+                          <Button variant="ghost" size="icon" className="size-7" aria-label={`Edit ${r.employee_name}`} title="Edit the full record" onClick={() => setManualTarget({ mode: 'edit', record: r })}>
+                            <Pencil size={13} />
+                          </Button>
+                          <Button variant="ghost" size="icon" className="size-7 text-rose-500 hover:text-rose-600" aria-label={`Delete ${r.employee_name}`} title="Delete the record" onClick={() => setDeleteTarget(r)}>
+                            <Trash2 size={13} />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+          {rows.length > visibleCount && (
+            <div ref={sentinelRef} className="flex items-center justify-center gap-2 border-t py-2 text-[11px] text-muted-foreground">
+              <Loader2 size={12} className="animate-spin" /> Loading more rows… ({visibleCount} of {rows.length})
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---- colour legend (PRD §5.4) ---- */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-[11px] text-muted-foreground">
+        <span className="font-medium uppercase tracking-wide">Legend:</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-rose-500/20" /> Expired</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-rose-500/10" /> ≤ 5 days (alert window)</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-amber-400/[0.14]" /> 6–14 days</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-sky-400/[0.13]" /> 15–30 days</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-emerald-500/[0.09]" /> Appointment booked</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-emerald-500/[0.16]" /> Emirates ID received</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-muted/40" /> No expiry date</span>
+        <span className="ml-auto hidden items-center gap-1.5 md:flex">
+          <History size={11} /> Click a cell to edit · Enter moves down · Tab right · Ctrl+Z undo · Ctrl+S save
+        </span>
+      </div>
+
+      {/* ---- company SHEET tabs: All Companies + one per company ---- */}
+      {(companies ?? []).length > 0 && (
+        <div className="border-t border-border/60 pt-2">
+          <div className="flex items-center justify-between px-1 pb-1.5">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Company sheets</p>
+            <p className="text-[11px] text-muted-foreground">
+              {(records ?? []).length} record{(records ?? []).length === 1 ? '' : 's'} across {(companies ?? []).length + 1} sheet{(companies ?? []).length === 1 ? '' : 's'}
+            </p>
+          </div>
+          <div className="flex items-end gap-1 overflow-x-auto pb-1">
+            <SheetTab
+              active={allCompanies}
+              label="All Companies"
+              icon={<Layers size={13} />}
+              count={(records ?? []).length}
+              onClick={() => setSheetId(ALL_SHEET)}
+              title="Consolidated editable view — every record stays on its own company sheet"
+            />
+            {(companies ?? []).map((c) => (
+              <SheetTab
+                key={c.id}
+                active={sheetId === c.id}
+                label={c.name}
+                icon={<FileSpreadsheet size={13} />}
+                count={countByCompany.get(c.id) ?? 0}
+                onClick={() => setSheetId(c.id)}
+                title={`Open the ${c.name} sheet`}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ---- columns visibility popover ---- */}
+      <div className="flex items-center justify-between">
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground">
+              <Columns3 size={14} /> Columns ({cols.length}/{ICP_COLS.length})
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-56 p-2">
+            <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Show columns</p>
+            <div className="max-h-72 overflow-y-auto">
+              {ICP_COLS.map((col) => (
+                <label key={col.key as string} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted/60">
+                  <Checkbox
+                    checked={!hidden.includes(col.key as string)}
+                    disabled={col.locked}
+                    onCheckedChange={() => toggleCol(col.key as string)}
+                  />
+                  <span className={col.locked ? 'text-muted-foreground' : ''}>{col.label}</span>
+                </label>
+              ))}
+            </div>
+          </PopoverContent>
+        </Popover>
+        <p className="text-[11px] text-muted-foreground">
+          {rows.length} row{rows.length === 1 ? '' : 's'} · sorted by {sort ? cols.find((c) => c.key === sort.col)?.label ?? sort.col : 'expiry priority (PRD default)'}
+        </p>
+      </div>
+
+      {/* ---- mandatory appointment dialog (status → Appointment Taken) ---- */}
+      <Dialog open={!!booking} onOpenChange={(o) => { if (!o) setBooking(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CalendarClock size={16} className="text-brand" /> Appointment date required
+            </DialogTitle>
+            <DialogDescription>
+              {booking && (
+                <>Booking an appointment for <span className="font-medium text-foreground">{booking.employee_name}</span> (UID {booking.unified_number || '—'}). Hourly reminders stop as soon as the appointment is saved.</>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground" htmlFor="icp-appt-date">Appointment date *</label>
+              <Input id="icp-appt-date" type="date" className="h-10" value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setBookingDate(todayYMD())}>Today</Button>
+              <Button variant="outline" size="sm" onClick={() => {
+                const d = new Date(); d.setDate(d.getDate() + 1);
+                setBookingDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+              }}>Tomorrow</Button>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setBooking(null)} disabled={savingCell}>Cancel</Button>
+            <Button className="gap-1.5" onClick={() => void bookAppointment()} disabled={savingCell || !bookingDate}>
+              {savingCell ? <Loader2 size={14} className="animate-spin" /> : <CalendarClock size={14} />}
+              Book Appointment
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ---- import dialog ---- */}
+      <IcpImportDialog
+        open={importMode !== null}
+        initialMode={importMode ?? 'paste'}
+        companies={companies ?? []}
+        records={records ?? []}
+        defaultCompanyId={allCompanies ? companies?.[0]?.id ?? '' : sheetId}
+        onClose={() => setImportMode(null)}
+      />
+
+      {/* ---- manual add / edit dialog ---- */}
+      <IcpRecordDialog
+        open={manualTarget !== null}
+        mode={manualTarget?.mode ?? 'create'}
+        record={manualTarget?.record ?? null}
+        companies={companies ?? []}
+        branches={branches}
+        employees={employees.filter((e) => e.status === 'active')}
+        defaultCompanyId={allCompanies ? companies?.[0]?.id ?? '' : sheetId}
+        onClose={() => setManualTarget(null)}
+      />
+
+      {/* ---- view dialog (full record + histories) ---- */}
+      <IcpRecordDialog
+        open={viewing !== null}
+        mode="view"
+        record={viewing}
+        companies={companies ?? []}
+        branches={branches}
+        employees={[]}
+        defaultCompanyId=""
+        onClose={() => setViewing(null)}
+        onDelete={(r) => { setViewing(null); setDeleteTarget(r); }}
+      />
+
+      {/* ---- delete confirm ---- */}
+      <AlertDialog open={!!deleteTarget} onOpenChange={(o) => { if (!o) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this tracking record?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget && (
+                <>
+                  <span className="font-medium text-foreground">{deleteTarget.employee_name}</span>
+                  {' '}will be removed from the {deleteTarget.company_name} sheet, together with its appointment and change history. This cannot be undone.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Keep it</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-rose-600 text-white hover:bg-rose-700"
+              onClick={(e) => { e.preventDefault(); void confirmDelete(); }}
+            >
+              {deleting ? <Loader2 size={15} className="mr-1.5 animate-spin" /> : <Trash2 size={15} className="mr-1.5" />}
+              Delete record
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {isDemoMode && (
+        <p className="px-1 text-[11px] text-muted-foreground/70">
+          Demo mode — data lives in this browser. Supabase deployments get the same engine server-side (hourly cron + RPCs in <code className="font-mono">supabase/migrations/20261218_icp_tracking.sql</code>).
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Small building blocks
+// ---------------------------------------------------------------------------
+
+function SheetTab({ active, label, icon, count, onClick, title }: {
+  active: boolean; label: string; icon: React.ReactNode; count: number; onClick: () => void; title: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      title={title}
+      className={cn(
+        'flex shrink-0 items-center gap-1.5 rounded-t-lg border border-b-0 px-3.5 py-2 text-xs font-medium transition-colors',
+        active
+          ? 'border-t-2 border-t-brand border-x-brand/30 bg-card text-brand'
+          : 'border-border/60 bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground',
+      )}
+    >
+      <span className={active ? 'text-brand' : 'opacity-60'}>{icon}</span>
+      <span className="max-w-[13rem] truncate">{label}</span>
+      <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums', active ? 'bg-brand/15 text-brand' : 'bg-muted text-muted-foreground')}>
+        {count}
+      </span>
+    </button>
+  );
+}
+
+/** the inline cell editor — Enter commits & moves down, Tab right, Escape cancels */
+function CellEditor({ col, value, saving, onCommit, onCancel }: {
+  col: IcpCol;
+  value: string;
+  saving: boolean;
+  onCommit: (raw: string, move?: [number, number]) => void;
+  onCancel: () => void;
+}) {
+  const ref = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  return (
+    <input
+      ref={ref}
+      type={col.edit === 'date' ? 'date' : col.edit === 'number' ? 'number' : 'text'}
+      defaultValue={value}
+      disabled={saving}
+      dir={col.key === 'arabic_name' ? 'rtl' : undefined}
+      onBlur={(e) => onCommit(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') { e.preventDefault(); onCommit((e.target as HTMLInputElement).value, [1, 0]); }
+        else if (e.key === 'Tab') { e.preventDefault(); onCommit((e.target as HTMLInputElement).value, [0, e.shiftKey ? -1 : 1]); }
+        else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+      }}
+      className={cn(
+        'h-7 w-full rounded-sm border border-brand/50 bg-background px-1.5 text-xs shadow-inner outline-none',
+        col.key === 'unified_number' && 'font-mono',
+      )}
+    />
+  );
+}

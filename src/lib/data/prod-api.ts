@@ -28,6 +28,13 @@ import {
   type ExperienceTier,
   type Fine,
   type FineVM,
+  type IcpAppointment,
+  type IcpHistoryEntry,
+  type IcpImportBatch,
+  type IcpImportResult,
+  type IcpParsedRow,
+  type IcpRecordInput,
+  type IcpTrackingRecord,
   type LeaveRequestInput,
   type LeaveRequestVM,
   type LegalDocumentInput,
@@ -1348,6 +1355,110 @@ export const prodApi = {
     const { error } = await sb().rpc('delete_legal_document', { p_id: id });
     assertOk(error);
     notifyLocal(['legal_document']);
+  },
+
+  // ---- ICP expiry tracking (20261218 RPCs) ------------------------------------
+  // Mirrors the demo engine: the SQL side owns the 5-day generated column,
+  // appointment / completion stamping + audit history; the client only sends
+  // the field values (calculated dates are never trusted from the browser).
+
+  async listIcpRecords(): Promise<IcpTrackingRecord[]> {
+    const { data, error } = await sb().rpc('list_icp_records');
+    assertOk(error);
+    return (data ?? []) as unknown as IcpTrackingRecord[];
+  },
+
+  async saveIcpRecord(input: IcpRecordInput): Promise<IcpTrackingRecord> {
+    const { data, error } = await sb().rpc('save_icp_record', {
+      p_payload: {
+        id: input.id ?? null,
+        company_id: input.company_id,
+        employee_id: input.employee_id ?? null,
+        employee_name: input.employee_name,
+        arabic_name: input.arabic_name ?? null,
+        unified_number: input.unified_number ?? null,
+        profession: input.profession ?? null,
+        nationality: input.nationality ?? null,
+        actual_icp_expiry_date: input.actual_icp_expiry_date ?? null,
+        icp_status: input.icp_status ?? null,
+        branch_id: input.branch_id ?? null,
+        class: input.class ?? null,
+        tracking_status: input.tracking_status,
+        appointment_date: input.appointment_date ?? null,
+        iloe: input.iloe ?? null,
+        whi: input.whi ?? null,
+        icp_id: input.icp_id ?? null,
+        total_expenses: input.total_expenses ?? null,
+        expected_updated_at: input.expected_updated_at ?? null,
+      },
+    });
+    assertOk(error);
+    notifyLocal(['icp_tracking_record', 'icp_appointment', 'icp_history']);
+    return data as unknown as IcpTrackingRecord;
+  },
+
+  async deleteIcpRecord(id: string): Promise<void> {
+    const { error } = await sb().rpc('delete_icp_record', { p_id: id });
+    assertOk(error);
+    notifyLocal(['icp_tracking_record']);
+  },
+
+  async importIcpRecords(payload: {
+    company_id: string;
+    source: 'icp_paste' | 'excel';
+    rows: IcpParsedRow[];
+    duplicateMode: 'update' | 'skip';
+    rawText: string;
+    perRow?: Record<number, 'update' | 'skip'>;
+  }): Promise<IcpImportResult> {
+    const { data, error } = await sb().rpc('import_icp_records', {
+      p_payload: {
+        company_id: payload.company_id,
+        source: payload.source,
+        rows: payload.rows.map((r) => ({
+          employee_name: r.employee_name,
+          arabic_name: r.arabic_name,
+          unified_number: r.unified_number,
+          profession: r.profession,
+          nationality: r.nationality,
+          actual_icp_expiry_date: r.actual_icp_expiry_date,
+          icp_status: r.icp_status,
+          mode: payload.perRow?.[payload.rows.indexOf(r)] ?? payload.duplicateMode,
+        })),
+        raw_text: payload.rawText.slice(0, 100000),
+      },
+    });
+    assertOk(error);
+    notifyLocal(['icp_tracking_record', 'icp_import_batch', 'icp_history']);
+    return data as unknown as IcpImportResult;
+  },
+
+  async listIcpImportBatches(): Promise<IcpImportBatch[]> {
+    const { data, error } = await sb().rpc('list_icp_import_batches');
+    assertOk(error);
+    return (data ?? []) as unknown as IcpImportBatch[];
+  },
+
+  async listIcpAppointments(recordId?: string): Promise<IcpAppointment[]> {
+    const { data, error } = await sb().rpc('list_icp_appointments', { p_record_id: recordId ?? null });
+    assertOk(error);
+    return (data ?? []) as unknown as IcpAppointment[];
+  },
+
+  async listIcpHistory(recordId?: string): Promise<IcpHistoryEntry[]> {
+    const { data, error } = await sb().rpc('list_icp_history', { p_record_id: recordId ?? null });
+    assertOk(error);
+    return (data ?? []) as unknown as IcpHistoryEntry[];
+  },
+
+  /** Hourly engine tick — in prod this runs server-side (Vercel cron →
+   *  /api/legal/icp/notifications/process → icp_process_notifications RPC).
+   *  Exposed on the client API only so the Legal page can nudge a tick after
+   *  big edits; the RPC is idempotent per hourly cycle key. */
+  async processIcpNotifications(): Promise<number> {
+    const { data, error } = await sb().rpc('icp_process_notifications');
+    assertOk(error);
+    return Number(data ?? 0);
   },
 
   // ---- trades & salary --------------------------------------------------------

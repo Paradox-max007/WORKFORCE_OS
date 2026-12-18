@@ -18,6 +18,7 @@ import {
   type Employee,
   type ExperienceTier,
   type Fine,
+  type IcpTrackingStatus,
   type LeaveRequest,
   type LegalDocStatus,
   type MedicineLineItem,
@@ -36,6 +37,7 @@ import {
   type Warning,
 } from '@/lib/types';
 import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_SITE_SETTINGS } from '@/lib/types';
+import { calcIcpAlertDate } from '@/lib/icp';
 import { refreshPayrollPeriod } from './demo-salary';
 
 export interface DemoProfile extends Profile {
@@ -322,6 +324,90 @@ export interface DemoLegalDocument {
   updated_at: string;
 }
 
+// ICP Expiry Tracking rows (mirrors the icp_tracking_record table,
+// 20261218 PRD) — the editable spreadsheet behind the Legal / Documentation
+// page's ICP Expiry tab. calculated_expiry_date is maintained by the demo
+// data layer (actual − 5 calendar days), mirroring the SQL generated column.
+export interface DemoIcpRecord {
+  id: string;
+  company_id: string;
+  company_name: string;
+  employee_id: string | null;
+  employee_name: string;
+  arabic_name: string | null;
+  unified_number: string;
+  profession: string | null;
+  nationality: string | null;
+  actual_icp_expiry_date: string | null;
+  calculated_expiry_date: string | null;
+  icp_status: string | null;
+  branch_id: string | null;
+  branch_name: string | null;
+  class: string | null;
+  tracking_status: IcpTrackingStatus;
+  appointment_date: string | null;
+  appointment_booked_by: string | null;
+  appointment_booked_at: string | null;
+  iloe: number | null;
+  whi: number | null;
+  icp_id: string | null;
+  total_expenses: number | null;
+  completed_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** mirrors icp_import_batch — the audit row of every bulk import */
+export interface DemoIcpImportBatch {
+  id: string;
+  company_id: string;
+  company_name: string;
+  source: 'icp_paste' | 'excel';
+  imported_by: string | null;
+  imported_at: string;
+  total_detected: number;
+  successful: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  source_text: string;
+  results_json: string;
+}
+
+/** mirrors icp_appointment — append-only appointment history */
+export interface DemoIcpAppointment {
+  id: string;
+  record_id: string;
+  appointment_date: string;
+  booked_at: string;
+  booked_by: string | null;
+  previous_appointment_date: string | null;
+  status: 'booked' | 'rescheduled' | 'cancelled' | 'completed';
+  cancellation_reason: string | null;
+  notes: string | null;
+}
+
+/** mirrors icp_history — append-only record change audit */
+export interface DemoIcpHistoryEntry {
+  id: string;
+  record_id: string;
+  employee_name: string;
+  summary: string;
+  changed_by: string | null;
+  changed_at: string;
+}
+
+/** mirrors icp_notification_log — hourly-cycle idempotency keys */
+export interface DemoIcpNotificationLog {
+  id: string;
+  record_id: string;
+  profile_id: string;
+  cycle_key: string;
+  created_at: string;
+  delivered_at: string | null;
+}
+
 export interface DemoDB {
   version: number;
   profiles: DemoProfile[];
@@ -363,6 +449,14 @@ export interface DemoDB {
   // legal / documentation sheets (mirrors the legal_document table): one
   // row per employee visa file, grouped into per-company "sheets"
   legalDocuments: DemoLegalDocument[];
+  // ICP Expiry Tracking (mirrors the 20261218 icp_* tables): the editable
+  // spreadsheet + import audit + appointment/change history + the hourly
+  // notification idempotency log
+  icpRecords: DemoIcpRecord[];
+  icpImportBatches: DemoIcpImportBatch[];
+  icpAppointments: DemoIcpAppointment[];
+  icpHistory: DemoIcpHistoryEntry[];
+  icpNotificationLogs: DemoIcpNotificationLog[];
   // uniform materials — the stock catalog the Uniform Registry issues from
   // (mirrors the uniform_material table, 20261127b)
   uniformMaterials: DemoUniformMaterial[];
@@ -494,6 +588,11 @@ function seedDB(): DemoDB {
     medicines: defaultMedicines(),
     medicineRecords: [],
     legalDocuments: [],
+    icpRecords: [],
+    icpImportBatches: [],
+    icpAppointments: [],
+    icpHistory: [],
+    icpNotificationLogs: [],
     uniformMaterials: defaultUniformMaterials(),
     companies: [],
     cardTypes: [],
@@ -1134,6 +1233,107 @@ function seedDB(): DemoDB {
     }),
   ];
 
+  // ---------------------------------------------------------------------------
+  // ICP Expiry Tracking seed (20261218 PRD) — one row per scenario so every
+  // colour band, the alert window and the workflow states are demoable.
+  // ---------------------------------------------------------------------------
+  const dOffIcp = (n: number): string => {
+    const d = new Date();
+    d.setDate(d.getDate() + n);
+    return toYMD(d);
+  };
+  /** actual − 5 calendar days (kept in lockstep with the SQL generated column) */
+  const calcAlert = (actual: string): string | null => calcIcpAlertDate(actual);
+  const mkIcp = (
+    company: Company, name: string, extra: Partial<DemoIcpRecord> = {},
+  ): DemoIcpRecord => ({
+    id: uid(),
+    company_id: company.id,
+    company_name: company.name,
+    employee_id: null,
+    employee_name: name,
+    arabic_name: null,
+    unified_number: '',
+    profession: null,
+    nationality: null,
+    actual_icp_expiry_date: null,
+    calculated_expiry_date: null,
+    icp_status: null,
+    branch_id: null,
+    branch_name: null,
+    class: null,
+    tracking_status: 'pending',
+    appointment_date: null,
+    appointment_booked_by: superP.id,
+    appointment_booked_at: null,
+    iloe: null,
+    whi: null,
+    icp_id: null,
+    total_expenses: null,
+    completed_at: null,
+    created_by: superP.id,
+    created_at: new Date(Date.now() - 20 * 86400000).toISOString(),
+    updated_at: new Date(Date.now() - 2 * 86400000).toISOString(),
+    ...extra,
+  });
+  // the PRD §4.2 example row — seeded INSIDE the 5-day window so pasting the
+  // sample text exercises the duplicate-update flow immediately
+  const eddyExpiry = dOffIcp(3);
+  db.icpRecords = [
+    mkIcp(arabianShield, 'EDDY DUSABERUGIRA', {
+      arabic_name: 'ايدى دوسابيروغيرا', unified_number: '89011506',
+      profession: 'Visa Holder - Employment', nationality: 'BURUNDI',
+      actual_icp_expiry_date: eddyExpiry, calculated_expiry_date: calcAlert(eddyExpiry),
+      icp_status: 'USED', branch_id: dubaiCentral.id, branch_name: dubaiCentral.name,
+      class: 'B', tracking_status: 'pending', iloe: 120, whi: 45, total_expenses: 315,
+    }),
+    mkIcp(arabianShield, 'SALAMUDEEN ABUBAKAR', {
+      arabic_name: 'سلام الدين ابو بكر', unified_number: '89011507',
+      profession: 'Visa Holder - Employment', nationality: 'INDIA',
+      actual_icp_expiry_date: dOffIcp(12), icp_status: 'ACTIVE',
+      class: 'A', tracking_status: 'pending',
+    }),
+    mkIcp(arabianShield, 'MOHAMED RAFIQ', {
+      unified_number: '89011512', nationality: 'PAKISTAN',
+      actual_icp_expiry_date: dOffIcp(22), icp_status: 'ACTIVE',
+      tracking_status: 'appointment_taken', appointment_date: dOffIcp(6),
+      appointment_booked_at: new Date(Date.now() - 86400000).toISOString(),
+    }),
+    mkIcp(arabianShield, 'GRACE ACHIENG', {
+      unified_number: '89011519', nationality: 'KENYA',
+      actual_icp_expiry_date: dOffIcp(-2), icp_status: 'USED',
+      tracking_status: 'pending', total_expenses: 180,
+    }),
+    mkIcp(gulfContracting, 'TESFAYE GEBRE', {
+      arabic_name: 'تسفاى جبرى', unified_number: '89011601',
+      nationality: 'ETHIOPIA', actual_icp_expiry_date: dOffIcp(9),
+      icp_status: 'ACTIVE', class: 'C', tracking_status: 'pending',
+    }),
+    mkIcp(gulfContracting, 'RANJIT KUMAR', {
+      unified_number: '89011608', nationality: 'NEPAL',
+      tracking_status: 'pending', // no expiry → grey, no alerts
+    }),
+    mkIcp(gulfContracting, 'ABDUL KARIM', {
+      unified_number: '89011615', nationality: 'BANGLADESH',
+      actual_icp_expiry_date: dOffIcp(45), icp_status: 'ACTIVE',
+      tracking_status: 'on_hold',
+    }),
+    mkIcp(emiratesFacilities, 'ANWAR HOSSAIN', {
+      unified_number: '89011702', nationality: 'BANGLADESH',
+      actual_icp_expiry_date: dOffIcp(-15), icp_status: 'USED',
+      tracking_status: 'emirates_id_received', completed_at: new Date(Date.now() - 10 * 86400000).toISOString(),
+    }),
+    mkIcp(emiratesFacilities, 'JOEL Mwangi', {
+      unified_number: '89011709', nationality: 'UGANDA',
+      actual_icp_expiry_date: dOffIcp(18), icp_status: 'ACTIVE',
+      tracking_status: 'pending',
+    }),
+  ];
+  db.icpImportBatches = [];
+  db.icpAppointments = [];
+  db.icpHistory = [];
+  db.icpNotificationLogs = [];
+
   return db;
 }
 
@@ -1228,6 +1428,17 @@ function loadDB(): DemoDB {
         if (!parsed.medicineRecords) parsed.medicineRecords = [];
         // legal / documentation sheets shipped without a version bump — heal []
         if (!parsed.legalDocuments) parsed.legalDocuments = [];
+        // ICP Expiry Tracking collections shipped without a version bump —
+        // heal each to empty (the demo seeds only run on a fresh DB)
+        if (!parsed.icpRecords) parsed.icpRecords = [];
+        if (!parsed.icpImportBatches) parsed.icpImportBatches = [];
+        if (!parsed.icpAppointments) parsed.icpAppointments = [];
+        if (!parsed.icpHistory) parsed.icpHistory = [];
+        if (!parsed.icpNotificationLogs) parsed.icpNotificationLogs = [];
+        // heal the calculated date in case an older demo row lost it
+        parsed.icpRecords?.forEach((r) => {
+          r.calculated_expiry_date = calcIcpAlertDate(r.actual_icp_expiry_date);
+        });
         // uniform material catalog shipped without a version bump — heal the
         // stock to the default materials; older uniform entries keep their
         // legacy items flags (line_items heals to [])

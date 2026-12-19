@@ -9,22 +9,30 @@
 //   • an "All Companies" consolidated sheet + one sheet per company (tabs
 //     below the table, like an Excel workbook). Editing in All Companies
 //     updates the ORIGINAL company record (rows keep their company_id);
-//   • 18 PRD columns with inline cell editing, keyboard flow (Enter = save &
+//   • 17 PRD columns with inline cell editing, keyboard flow (Enter = save &
 //     move down, Tab = save & move right, Escape = cancel), Ctrl+Z / Ctrl+Y
-//     undo-redo, Ctrl+S save nudge, column resize + hide/show, sortable
-//     headers (default = the PRD §5.2 priority) and Excel-style cell borders;
-//     TOTAL EXPENSES is computed (ILOE + WHI + ICP + FINES), never typed;
+//     undo-redo of ANY action (cell edits, dialog adds/edits, deletes,
+//     appointment bookings and imports), Ctrl+S save nudge, column resize +
+//     hide/show, an "Arabic name" toggle (off by default — space management),
+//     sortable headers (default = the PRD §5.2 priority) and Excel-style cell
+//     borders. Headers AND data fold onto multiple lines when a column is
+//     narrowed — nothing ever overlaps a neighbouring cell; TOTAL EXPENSES is
+//     computed (ILOE + WHI + ICP + FINES), never typed;
 //   • PRD §5.4 row colour coding and the §6 appointment workflow (booking an
 //     appointment requires a date — the mandatory-date dialog stamps the
 //     booker + time and stops the hourly reminders);
 //   • exports: Excel (Unicode-safe incl. Arabic) + landscape PDF;
+//   • the hourly expiry ALERT MODAL flashes a big on-screen reminder every
+//     hour while unresolved expired / ≤5-day records exist — each row has a
+//     "Go to record" button, "Remind me tomorrow" snoozes to the next day
+//     and the X only dismisses until the next hour;
 //   • the hourly notification engine ticks on mount + every 5 minutes
 //     (idempotent per record × recipient × hour — PRD §7).
 // ============================================================================
 
 import {
   CalendarClock, CheckCircle2, Clock, Columns3, Download, Eye, FileSpreadsheet,
-  FilePlus2, History, Layers, Loader2, Pencil, Plus, Search, Sheet,
+  FilePlus2, History, Languages, Layers, Loader2, Pencil, Plus, Search, Sheet,
   TriangleAlert, Trash2, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -45,6 +53,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState, SkeletonRows, StatCard } from '@/components/shared/primitives';
@@ -57,8 +66,9 @@ import { fmtDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useRealtimeVersion } from '@/store/realtime';
 import type {
-  Branch, Company, EmployeeVM, IcpTrackingRecord, IcpTrackingStatus,
+  Branch, Company, EmployeeVM, IcpRecordInput, IcpTrackingRecord, IcpTrackingStatus,
 } from '@/lib/types';
+import { IcpExpiryAlertModal } from './icp-expiry-alert-modal';
 import { IcpImportDialog } from './icp-import-dialog';
 import { IcpRecordDialog } from './icp-record-dialog';
 
@@ -95,9 +105,16 @@ const ICP_COLS: IcpCol[] = [
   { key: 'whi', label: 'WHI', w: 80, edit: 'number', sortable: true },
   { key: 'icp_fee', label: 'ICP', w: 80, edit: 'number', sortable: true },
   { key: 'fines', label: 'FINES', w: 80, edit: 'number', sortable: true },
-  { key: 'icp_id', label: 'ICP ID', w: 110, edit: 'text', sortable: true },
   { key: 'total_expenses', label: 'TOTAL EXPENSES', w: 130, sortable: true },
 ];
+
+/** every field a save can touch — the diff base for dialog edits, imports and
+ *  the undo stack (calculated_expiry_date / total_expenses are computed). */
+const EDITABLE_FIELDS = [
+  'company_id', 'employee_id', 'employee_name', 'arabic_name', 'unified_number', 'profession',
+  'nationality', 'actual_icp_expiry_date', 'icp_status', 'branch_id', 'class', 'tracking_status',
+  'appointment_date', 'iloe', 'whi', 'icp_fee', 'fines', 'icp_id',
+] as const;
 
 const ALL_SHEET = '__all__';
 const COLS_STORAGE_KEY = 'pulse_icp_sheet_cols_v1';
@@ -107,13 +124,24 @@ type ViewFilter = 'all' | 'expiring' | 'pending' | 'appointment' | 'completed' |
 
 /** editing cell coordinates */
 interface CellRef { rowId: string; colKey: string }
-/** one undoable cell change */
-interface UndoEntry { recordId: string; field: string; prev: unknown; next: unknown }
+/** one field change of one record (prev/next values) */
+interface CellChange { recordId: string; field: string; prev: unknown; next: unknown }
+/** anything the user did that Ctrl+Z can revert — cell edits, dialog
+ *  adds/edits, deletes, appointment bookings and imports. */
+type UndoStep =
+  | { kind: 'cells'; label: string; changes: CellChange[] }
+  | { kind: 'create'; label: string; records: IcpTrackingRecord[] }
+  | { kind: 'delete'; label: string; records: IcpTrackingRecord[] }
+  | { kind: 'import'; label: string; created: IcpTrackingRecord[]; changes: CellChange[] };
 
 const todayYMD = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+/** human name for a field in undo toasts (falls back to the raw key). */
+const fieldLabel = (field: string): string =>
+  ICP_COLS.find((c) => c.key === field)?.label ?? field.replace(/_/g, ' ');
 
 // ============================================================================
 // The page
@@ -135,13 +163,17 @@ export function IcpTrackerPage() {
   // spreadsheet chrome
   const [widths, setWidths] = useState<Record<string, number>>({});
   const [hidden, setHidden] = useState<string[]>([]);
+  const [showArabic, setShowArabic] = useState(false);
   const [visibleCount, setVisibleCount] = useState(CHUNK);
 
   // editing
   const [editor, setEditor] = useState<CellRef | null>(null);
   const [active, setActive] = useState<CellRef | null>(null);
-  const undoRef = useRef<UndoEntry[]>([]);
-  const redoRef = useRef<UndoEntry[]>([]);
+  const undoRef = useRef<UndoStep[]>([]);
+  const redoRef = useRef<UndoStep[]>([]);
+  /** records snapshot taken when the import dialog OPENS — closing it diffs
+   *  the result into one undoable "import" step. */
+  const preImportRef = useRef<IcpTrackingRecord[] | null>(null);
 
   // dialogs
   const [importMode, setImportMode] = useState<'paste' | 'excel' | null>(null);
@@ -189,34 +221,44 @@ export function IcpTrackerPage() {
     try {
       const raw = localStorage.getItem(COLS_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { widths?: Record<string, number>; hidden?: string[] };
+        const parsed = JSON.parse(raw) as { widths?: Record<string, number>; hidden?: string[]; arabic?: boolean };
         if (parsed.widths) setWidths(parsed.widths);
         if (parsed.hidden) setHidden(parsed.hidden);
+        if (typeof parsed.arabic === 'boolean') setShowArabic(parsed.arabic);
       }
     } catch { /* ignore corrupted chrome */ }
   }, []);
 
-  const persistChrome = useCallback((w: Record<string, number>, h: string[]) => {
-    try { localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify({ widths: w, hidden: h })); } catch { /* ignore */ }
+  const persistChrome = useCallback((w: Record<string, number>, h: string[], arabic: boolean) => {
+    try { localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify({ widths: w, hidden: h, arabic })); } catch { /* ignore */ }
   }, []);
 
   const colWidth = (col: IcpCol): number => widths[col.key as string] ?? col.w;
   const setColWidth = (key: string, w: number) => {
     setWidths((prev) => {
       const next = { ...prev, [key]: w };
-      persistChrome(next, hidden);
+      persistChrome(next, hidden, showArabic);
       return next;
     });
   };
   const toggleCol = (key: string) => {
     setHidden((prev) => {
       const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
-      persistChrome(widths, next);
+      persistChrome(widths, next, showArabic);
       return next;
     });
   };
+  /** the "Arabic name" toggle next to the view tabs — OFF by default so the
+   *  sheet keeps its width; ON reveals the ARABIC NAME column. */
+  const toggleArabic = (v: boolean) => {
+    setShowArabic(v);
+    persistChrome(widths, hidden, v);
+  };
 
-  const cols = useMemo(() => ICP_COLS.filter((c) => !hidden.includes(c.key as string)), [hidden]);
+  const cols = useMemo(
+    () => ICP_COLS.filter((c) => !hidden.includes(c.key as string) && (showArabic || c.key !== 'arabic_name')),
+    [hidden, showArabic],
+  );
 
   // ---- derived sheet data -----------------------------------------------------
   const allCompanies = sheetId === ALL_SHEET;
@@ -305,7 +347,7 @@ export function IcpTrackerPage() {
   }, [records]);
 
   // ---- saving ----------------------------------------------------------------
-  const buildInput = (r: IcpTrackingRecord, patch: Record<string, unknown>) => ({
+  const buildInput = (r: IcpTrackingRecord, patch: Record<string, unknown>): IcpRecordInput => ({
     id: r.id,
     company_id: r.company_id,
     employee_id: r.employee_id,
@@ -330,7 +372,35 @@ export function IcpTrackerPage() {
     ...patch,
   });
 
-  /** commit one cell (inline editor / clear / paste). prev is captured for undo. */
+  /** input that re-creates a deleted record (new id — the data layer stamps
+   *  a fresh one; undo/redo bookkeeping swaps the snapshot to the new id). */
+  const recreateInput = (r: IcpTrackingRecord): IcpRecordInput =>
+    buildInput(r, { id: undefined, expected_updated_at: null });
+
+  /** record one completed user action on the undo stack (clears redo). */
+  const pushStep = useCallback((step: UndoStep) => {
+    undoRef.current.push(step);
+    if (undoRef.current.length > 40) undoRef.current.shift();
+    redoRef.current = [];
+  }, []);
+
+  /** persist a field patch WITHOUT touching the undo stack (used by both the
+   *  live edits and the undo/redo replayer). One atomic save per record. */
+  const saveFields = async (r: IcpTrackingRecord, patch: Record<string, unknown>): Promise<boolean> => {
+    setSavingCell(true);
+    try {
+      await dataApi.saveIcpRecord(buildInput(r, patch));
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save the change');
+      return false;
+    } finally {
+      setSavingCell(false);
+    }
+  };
+
+  /** commit one cell (inline editor / clear / paste). The change is captured
+   *  for Ctrl+Z. */
   const commitCell = async (r: IcpTrackingRecord, field: string, value: unknown) => {
     // nationalities never keep the ICP listing's trailing status wording
     if (field === 'nationality' && typeof value === 'string') {
@@ -338,19 +408,15 @@ export function IcpTrackerPage() {
     }
     const prev = (r as unknown as Record<string, unknown>)[field];
     if (String(prev ?? '') === String(value ?? '')) return true;
-    setSavingCell(true);
-    try {
-      await dataApi.saveIcpRecord(buildInput(r, { [field]: value }) as Parameters<typeof dataApi.saveIcpRecord>[0]);
-      undoRef.current.push({ recordId: r.id, field, prev, next: value });
-      if (undoRef.current.length > 50) undoRef.current.shift();
-      redoRef.current = [];
-      return true;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not save the cell');
-      return false;
-    } finally {
-      setSavingCell(false);
+    const ok = await saveFields(r, { [field]: value });
+    if (ok) {
+      pushStep({
+        kind: 'cells',
+        label: `${fieldLabel(field)} on ${r.employee_name}`,
+        changes: [{ recordId: r.id, field, prev, next: value }],
+      });
     }
+    return ok;
   };
 
   /** status dropdown change — Appointment Taken without a date opens the
@@ -367,38 +433,127 @@ export function IcpTrackerPage() {
   const bookAppointment = async () => {
     if (!booking) return;
     if (!bookingDate) { toast.error('Pick the appointment date'); return; }
-    setSavingCell(true);
-    try {
-      await dataApi.saveIcpRecord(buildInput(booking, {
-        tracking_status: 'appointment_taken', appointment_date: bookingDate,
-      }) as Parameters<typeof dataApi.saveIcpRecord>[0]);
-      toast.success('Appointment booked', {
-        description: `${booking.employee_name} — ${fmtDate(bookingDate)} · hourly reminders stopped.`,
+    const ok = await saveFields(booking, { tracking_status: 'appointment_taken', appointment_date: bookingDate });
+    if (!ok) return;
+    pushStep({
+      kind: 'cells',
+      label: `appointment booked for ${booking.employee_name}`,
+      changes: [
+        { recordId: booking.id, field: 'tracking_status', prev: booking.tracking_status, next: 'appointment_taken' },
+        { recordId: booking.id, field: 'appointment_date', prev: booking.appointment_date, next: bookingDate },
+      ],
+    });
+    toast.success('Appointment booked', {
+      description: `${booking.employee_name} — ${fmtDate(bookingDate)} · hourly reminders stopped.`,
+    });
+    setBooking(null);
+  };
+
+  /** the manual add / edit dialog finished — record what it did. */
+  const handleRecordSaved = useCallback((before: IcpTrackingRecord | null, after: IcpTrackingRecord) => {
+    if (!before) {
+      pushStep({ kind: 'create', label: `record ${after.employee_name} added`, records: [after] });
+      return;
+    }
+    const changes: CellChange[] = [];
+    EDITABLE_FIELDS.forEach((f) => {
+      const p = (before as unknown as Record<string, unknown>)[f];
+      const n = (after as unknown as Record<string, unknown>)[f];
+      if (String(p ?? '') !== String(n ?? '')) changes.push({ recordId: after.id, field: f, prev: p, next: n });
+    });
+    if (changes.length > 0) {
+      pushStep({ kind: 'cells', label: `record ${after.employee_name} edited`, changes });
+    }
+  }, [pushStep]);
+
+  // ---- undo / redo of ANY previous action --------------------------------------
+  /** replay (or revert) one stack step against a freshly fetched list, so the
+   *  optimistic-concurrency stamp is always current. */
+  const applyStep = async (step: UndoStep, dir: 'undo' | 'redo'): Promise<boolean> => {
+    const fresh = await dataApi.listIcpRecords().catch(() => [] as IcpTrackingRecord[]);
+    const byId = new Map(fresh.map((r) => [r.id, r]));
+    const back = dir === 'undo';
+
+    // 1) field changes — one atomic save per record
+    if (step.kind === 'cells' || step.kind === 'import') {
+      const patches = new Map<string, Record<string, unknown>>();
+      step.changes.forEach((c) => {
+        const p = patches.get(c.recordId) ?? {};
+        p[c.field] = back ? c.prev : c.next;
+        patches.set(c.recordId, p);
       });
-      setBooking(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not book the appointment');
+      let ok = true;
+      for (const [rid, patch] of patches) {
+        const rec = byId.get(rid);
+        if (!rec) continue;
+        if (!(await saveFields(rec, patch))) ok = false;
+      }
+      if (step.kind === 'cells') return ok;
+      // imports also created rows — remove them on undo, re-create on redo
+      if (back) {
+        for (const r of step.created) await dataApi.deleteIcpRecord(r.id).catch(() => undefined);
+        return ok;
+      }
+      const recreated: IcpTrackingRecord[] = [];
+      for (const r of step.created) {
+        try { recreated.push(await dataApi.saveIcpRecord(recreateInput(r))); } catch { /* keep going */ }
+      }
+      step.created = recreated;
+      return ok || recreated.length > 0;
+    }
+
+    // 2) row lifecycle
+    if (step.kind === 'create') {
+      if (back) {
+        for (const r of step.records) await dataApi.deleteIcpRecord(r.id).catch(() => undefined);
+        return true;
+      }
+      const recreated: IcpTrackingRecord[] = [];
+      for (const r of step.records) {
+        try { recreated.push(await dataApi.saveIcpRecord(recreateInput(r))); } catch { /* keep going */ }
+      }
+      step.records = recreated;
+      return recreated.length > 0;
+    }
+    // delete: undo re-creates the row(s), redo removes them again
+    if (back) {
+      const recreated: IcpTrackingRecord[] = [];
+      for (const r of step.records) {
+        try { recreated.push(await dataApi.saveIcpRecord(recreateInput(r))); } catch { /* keep going */ }
+      }
+      step.records = recreated;
+      return recreated.length > 0;
+    }
+    for (const r of step.records) await dataApi.deleteIcpRecord(r.id).catch(() => undefined);
+    return true;
+  };
+
+  const runUndoRedo = async (dir: 'undo' | 'redo') => {
+    const stack = dir === 'undo' ? undoRef.current : redoRef.current;
+    const step = stack.pop();
+    if (!step) { toast.info(dir === 'undo' ? 'Nothing to undo' : 'Nothing to redo'); return; }
+    setSavingCell(true);
+    let ok = false;
+    try {
+      ok = await applyStep(step, dir);
     } finally {
       setSavingCell(false);
     }
-  };
-
-  const undo = async () => {
-    const entry = undoRef.current.pop();
-    if (!entry) { toast.info('Nothing to undo'); return; }
-    const rec = (records ?? []).find((r) => r.id === entry.recordId);
-    if (!rec) { toast.error('The row is gone — cannot undo'); return; }
-    const ok = await commitCell(rec, entry.field, entry.prev);
-    if (ok) { redoRef.current.push(entry); toast.success('Undone'); }
-  };
-
-  const redo = async () => {
-    const entry = redoRef.current.pop();
-    if (!entry) { toast.info('Nothing to redo'); return; }
-    const rec = (records ?? []).find((r) => r.id === entry.recordId);
-    if (!rec) { toast.error('The row is gone — cannot redo'); return; }
-    const ok = await commitCell(rec, entry.field, entry.next);
-    if (ok) { undoRef.current.push(entry); toast.success('Redone'); }
+    if (!ok) {
+      stack.push(step); // failed — leave the history untouched
+      return;
+    }
+    (dir === 'undo' ? redoRef.current : undoRef.current).push(step);
+    toast.success(`${dir === 'undo' ? 'Undone' : 'Redone'} — ${step.label}`);
+    // drop UI state that points at rows which no longer exist
+    const fresh = await dataApi.listIcpRecords().catch(() => null);
+    if (fresh) {
+      const ids = new Set(fresh.map((r) => r.id));
+      setEditor((e) => (e && !ids.has(e.rowId) ? null : e));
+      setActive((a) => (a && !ids.has(a.rowId) ? null : a));
+      setViewing((v) => (v && !ids.has(v.id) ? null : v));
+      setDeleteTarget((d) => (d && !ids.has(d.id) ? null : d));
+    }
   };
 
   const confirmDelete = async () => {
@@ -406,7 +561,8 @@ export function IcpTrackerPage() {
     setDeleting(true);
     try {
       await dataApi.deleteIcpRecord(deleteTarget.id);
-      toast.success('Record deleted', { description: `${deleteTarget.employee_name} — removed from the ${deleteTarget.company_name} sheet.` });
+      pushStep({ kind: 'delete', label: `record ${deleteTarget.employee_name} deleted`, records: [deleteTarget] });
+      toast.success('Record deleted', { description: `${deleteTarget.employee_name} — removed from the ${deleteTarget.company_name} sheet. Ctrl+Z restores it.` });
       setDeleteTarget(null);
       if (viewing?.id === deleteTarget.id) setViewing(null);
     } catch (err) {
@@ -416,16 +572,79 @@ export function IcpTrackerPage() {
     }
   };
 
-  // ---- keyboard (container-level; the inline editor handles its own) ---------
-  const isFormTarget = (t: EventTarget | null): boolean =>
+  // ---- import undo: diff the post-import list against the opening snapshot ----
+  const prevImportModeRef = useRef<'paste' | 'excel' | null>(null);
+  useEffect(() => {
+    const wasOpen = prevImportModeRef.current !== null;
+    const isOpen = importMode !== null;
+    prevImportModeRef.current = importMode;
+    if (isOpen) {
+      if (!wasOpen) preImportRef.current = records ?? []; // snapshot on open
+      return;
+    }
+    const before = preImportRef.current;
+    if (!before || !wasOpen) return; // only diff on the close transition
+    preImportRef.current = null;
+    // the records state can still be the pre-import array at this instant
+    // (the realtime reload is in flight) — ask the source of truth directly
+    void (async () => {
+      const fresh = await dataApi.listIcpRecords().catch(() => null);
+      if (!fresh) return;
+      const beforeMap = new Map(before.map((r) => [r.id, r]));
+      const created = fresh.filter((r) => !beforeMap.has(r.id));
+      const changes: CellChange[] = [];
+      fresh.forEach((r) => {
+        const b = beforeMap.get(r.id);
+        if (!b) return;
+        EDITABLE_FIELDS.forEach((f) => {
+          const p = (b as unknown as Record<string, unknown>)[f];
+          const n = (r as unknown as Record<string, unknown>)[f];
+          if (String(p ?? '') !== String(n ?? '')) changes.push({ recordId: r.id, field: f, prev: p, next: n });
+        });
+      });
+      if (created.length === 0 && changes.length === 0) return;
+      pushStep({
+        kind: 'import',
+        label: `import — ${created.length} added, ${new Set(changes.map((c) => c.recordId)).size} updated`,
+        created,
+        changes,
+      });
+    })();
+  }, [records, importMode, pushStep]);
+
+  // ---- keyboard -----------------------------------------------------------------
+  // Ctrl+Z / Ctrl+Y (window-level, so it works wherever focus sits) undoes ANY
+  // previous action. Inside text inputs the browser's native text undo wins;
+  // while a dialog is open the dialog owns the keyboard.
+  const isNativeTarget = (t: EventTarget | null): boolean =>
     t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 
+  const dialogsOpen = importMode !== null || manualTarget !== null || viewing !== null
+    || deleteTarget !== null || booking !== null;
+  const undoRedoRef = useRef({ undo: () => void runUndoRedo('undo'), redo: () => void runUndoRedo('redo') });
+  useEffect(() => {
+    undoRedoRef.current = { undo: () => void runUndoRedo('undo'), redo: () => void runUndoRedo('redo') };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k !== 'z' && k !== 'y') return;
+      if (isNativeTarget(e.target)) return;
+      if (dialogsOpen) return;
+      e.preventDefault();
+      if (k === 'y' || (k === 'z' && e.shiftKey)) undoRedoRef.current.redo();
+      else undoRedoRef.current.undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dialogsOpen]);
+
   const onContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (isFormTarget(e.target)) return;
+    if (isNativeTarget(e.target)) return;
     const meta = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
-    if (meta && k === 'z') { e.preventDefault(); void undo(); return; }
-    if (meta && k === 'y') { e.preventDefault(); void redo(); return; }
+    // Ctrl+Z / Ctrl+Y are handled by the window-level listener above
     if (meta && k === 's') { e.preventDefault(); toast.success('All changes are saved', { description: 'Every cell edit saves instantly — no pending changes.' }); return; }
     if (meta && k === 'c' && active) {
       const rec = (records ?? []).find((r) => r.id === active.rowId);
@@ -441,7 +660,7 @@ export function IcpTrackerPage() {
   };
 
   const onContainerPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (isFormTarget(e.target) || !active) return;
+    if (isNativeTarget(e.target) || !active) return;
     const col = ICP_COLS.find((c) => c.key === active.colKey);
     const rec = (records ?? []).find((r) => r.id === active.rowId);
     if (!col?.edit || !rec) return;
@@ -507,18 +726,27 @@ export function IcpTrackerPage() {
         <StatCard label="Expired / Overdue" value={stats.expired} icon={<TriangleAlert size={18} />} tone="rose" hint="Unresolved past expiry" />
       </div>
 
-      {/* ---- view tabs + search + actions ---- */}
+      {/* ---- view tabs + Arabic name toggle + search + actions ---- */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs value={view} onValueChange={(v) => setView(v as ViewFilter)}>
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="all">All</TabsTrigger>
-            <TabsTrigger value="expiring">Expiring Soon</TabsTrigger>
-            <TabsTrigger value="pending">Pending</TabsTrigger>
-            <TabsTrigger value="appointment">Appointment Taken</TabsTrigger>
-            <TabsTrigger value="completed">Completed</TabsTrigger>
-            <TabsTrigger value="expired">Expired</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Tabs value={view} onValueChange={(v) => setView(v as ViewFilter)}>
+            <TabsList className="flex-wrap">
+              <TabsTrigger value="all">All</TabsTrigger>
+              <TabsTrigger value="expiring">Expiring Soon</TabsTrigger>
+              <TabsTrigger value="pending">Pending</TabsTrigger>
+              <TabsTrigger value="appointment">Appointment Taken</TabsTrigger>
+              <TabsTrigger value="completed">Completed</TabsTrigger>
+              <TabsTrigger value="expired">Expired</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <label
+            className="flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            title="Show the ARABIC NAME column — off by default to keep the sheet compact"
+          >
+            <Switch checked={showArabic} onCheckedChange={toggleArabic} aria-label="Toggle the Arabic name column" />
+            <span className="flex items-center gap-1"><Languages size={13} /> Arabic name</span>
+          </label>
+        </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <div className="relative w-full sm:max-w-xs">
             <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -654,11 +882,19 @@ export function IcpTrackerPage() {
                 {rows.slice(0, visibleCount).map((r, i) => {
                   const tone = icpRowTone(r);
                   const days = icpDaysLeft(r.actual_icp_expiry_date);
+                  // sticky columns must sit at the same offsets as their header
+                  // cells — opaque bg-card so scrolled cells never show through
+                  // (the row tone is re-applied on the inner wrapper)
+                  const leftPad = allCompanies ? 150 : 0;
+                  const stickyLeft = (key: string): number =>
+                    key === 'employee_name' ? leftPad + colWidth(ICP_COLS[0]) : leftPad;
                   return (
                     <TableRow key={r.id} className={cn('group', tone.cls)}>
                       {allCompanies && (
-                        <TableCell className="sticky left-0 z-10 bg-inherit px-3 py-2 text-xs font-medium">
-                          <span className="line-clamp-2 whitespace-normal">{r.company_name}</span>
+                        <TableCell className="sticky left-0 z-10 bg-card p-0 align-middle">
+                          <div className={cn('px-3 py-2 text-xs font-medium', tone.cls)}>
+                            <span className="whitespace-normal leading-snug [overflow-wrap:anywhere]">{r.company_name}</span>
+                          </div>
                         </TableCell>
                       )}
                       {cols.map((col) => {
@@ -666,7 +902,102 @@ export function IcpTrackerPage() {
                         const editing = editor?.rowId === r.id && editor.colKey === key;
                         const isActive = active?.rowId === r.id && active.colKey === key;
                         const value = (r as unknown as Record<string, unknown>)[col.key as string];
-                        return (
+                        const isStickyCol = col.key === 'no' || col.key === 'employee_name';
+                        // data folds exactly like the header — wrapped inside
+                        // the cell, never bleeding into a neighbour (Excel-like)
+                        const dataCls = cn(
+                          'whitespace-normal leading-snug [overflow-wrap:anywhere]',
+                          col.key === 'no' && 'text-muted-foreground tabular-nums',
+                          col.key === 'employee_name' && 'font-medium',
+                          col.key === 'unified_number' && 'font-mono tabular-nums',
+                          col.key === 'actual_icp_expiry_date' && days !== null && days < 0 && 'font-semibold text-rose-600 dark:text-rose-400',
+                          col.key === 'calculated_expiry_date' && 'text-muted-foreground',
+                          (col.key === 'iloe' || col.key === 'whi' || col.key === 'icp_fee' || col.key === 'fines') && 'tabular-nums',
+                        );
+                        const content = col.key === 'no' ? (
+                          i + 1
+                        ) : col.key === 'tracking_status' ? (
+                          <Select value={r.tracking_status} onValueChange={(v) => void changeStatus(r, v as IcpTrackingStatus)}>
+                            <SelectTrigger
+                              className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
+                              aria-label={`Status of ${r.employee_name}`}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ICP_TRACKING_STATUSES.map((s) => (
+                                <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : col.select === 'branch' ? (
+                          <Select
+                            value={r.branch_id ?? 'none'}
+                            onValueChange={(v) => { void commitCell(r, 'branch_id', v === 'none' ? null : v); }}
+                          >
+                            <SelectTrigger
+                              className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
+                              aria-label={`Branch of ${r.employee_name}`}
+                            >
+                              <SelectValue placeholder="—" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">No branch</SelectItem>
+                              {branches.map((b) => (
+                                <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : editing ? (
+                          <CellEditor
+                            col={col}
+                            value={value == null ? '' : String(value)}
+                            saving={savingCell}
+                            onCommit={(raw, move) => {
+                              let v: unknown = raw;
+                              if (col.edit === 'number') {
+                                const n = Number(raw.replace(/[, ]/g, ''));
+                                v = raw === '' || Number.isNaN(n) ? null : n;
+                              } else if (raw === '') {
+                                v = null;
+                              }
+                              void commitCell(r, key, v).then((ok) => {
+                                if (ok && move) moveEditor(r.id, key, move[0], move[1]);
+                                else setEditor(null);
+                              });
+                            }}
+                            onCancel={() => setEditor(null)}
+                          />
+                        ) : col.key === 'arabic_name' ? (
+                          <span dir="rtl" className="whitespace-normal leading-snug [overflow-wrap:anywhere]">{value == null ? '—' : String(value)}</span>
+                        ) : col.key === 'total_expenses' ? (
+                          icpTotal(r) == null
+                            ? <span className="text-muted-foreground/70">—</span>
+                            : <span className="font-medium tabular-nums">{icpTotal(r)}</span>
+                        ) : col.edit === 'date' ? (
+                          value == null ? <span className="text-muted-foreground/70">—</span> : fmtDate(String(value), 'dd MMM yy')
+                        ) : value == null || value === '' ? (
+                          <span className="text-muted-foreground/70">—</span>
+                        ) : (
+                          String(value)
+                        );
+                        return isStickyCol ? (
+                          <TableCell
+                            key={key}
+                            style={{ left: stickyLeft(key) }}
+                            onClick={() => {
+                              setActive({ rowId: r.id, colKey: key });
+                              if (col.edit) setEditor({ rowId: r.id, colKey: key });
+                            }}
+                            className={cn(
+                              'sticky z-10 bg-card p-0 align-middle',
+                              !!col.edit && 'cursor-text',
+                              isActive && !editing && 'ring-1 ring-inset ring-brand/40',
+                            )}
+                          >
+                            <div className={cn('px-3 py-2 text-xs', tone.cls, dataCls)}>{content}</div>
+                          </TableCell>
+                        ) : (
                           <TableCell
                             key={key}
                             onClick={() => {
@@ -674,90 +1005,18 @@ export function IcpTrackerPage() {
                               if (col.edit) setEditor({ rowId: r.id, colKey: key });
                             }}
                             className={cn(
-                              'px-3 py-2 text-xs',
-                              col.key === 'no' && 'text-muted-foreground tabular-nums',
+                              'px-3 py-2 align-middle text-xs',
+                              dataCls,
                               isActive && !editing && 'ring-1 ring-inset ring-brand/40',
-                              (col.key === 'no' || col.key === 'employee_name') && 'sticky z-10 bg-inherit',
-                              col.key === 'employee_name' && 'font-medium',
-                              col.key === 'unified_number' && 'font-mono tabular-nums',
-                              col.key === 'actual_icp_expiry_date' && days !== null && days < 0 && 'font-semibold text-rose-600 dark:text-rose-400',
-                              col.key === 'calculated_expiry_date' && 'text-muted-foreground',
-                              (col.key === 'iloe' || col.key === 'whi' || col.key === 'icp_fee' || col.key === 'fines') && 'tabular-nums',
                               !!col.edit && 'cursor-text',
                             )}
                           >
-                            {col.key === 'no' ? (
-                              i + 1
-                            ) : col.key === 'tracking_status' ? (
-                              <Select value={r.tracking_status} onValueChange={(v) => void changeStatus(r, v as IcpTrackingStatus)}>
-                                <SelectTrigger
-                                  className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
-                                  aria-label={`Status of ${r.employee_name}`}
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {ICP_TRACKING_STATUSES.map((s) => (
-                                    <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            ) : col.select === 'branch' ? (
-                              <Select
-                                value={r.branch_id ?? 'none'}
-                                onValueChange={(v) => { void commitCell(r, 'branch_id', v === 'none' ? null : v); }}
-                              >
-                                <SelectTrigger
-                                  className="h-7 w-full border-transparent bg-transparent px-2 text-[11px] shadow-none hover:border-border dark:bg-transparent"
-                                  aria-label={`Branch of ${r.employee_name}`}
-                                >
-                                  <SelectValue placeholder="—" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="none">No branch</SelectItem>
-                                  {branches.map((b) => (
-                                    <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            ) : editing ? (
-                              <CellEditor
-                                col={col}
-                                value={value == null ? '' : String(value)}
-                                saving={savingCell}
-                                onCommit={(raw, move) => {
-                                  let v: unknown = raw;
-                                  if (col.edit === 'number') {
-                                    const n = Number(raw.replace(/[, ]/g, ''));
-                                    v = raw === '' || Number.isNaN(n) ? null : n;
-                                  } else if (raw === '') {
-                                    v = null;
-                                  }
-                                  void commitCell(r, key, v).then((ok) => {
-                                    if (ok && move) moveEditor(r.id, key, move[0], move[1]);
-                                    else setEditor(null);
-                                  });
-                                }}
-                                onCancel={() => setEditor(null)}
-                              />
-                            ) : col.key === 'arabic_name' ? (
-                              <span dir="rtl" className="block truncate">{value == null ? '—' : String(value)}</span>
-                            ) : col.key === 'total_expenses' ? (
-                              icpTotal(r) == null
-                                ? <span className="text-muted-foreground/70">—</span>
-                                : <span className="font-medium tabular-nums">{icpTotal(r)}</span>
-                            ) : col.edit === 'date' ? (
-                              value == null ? <span className="text-muted-foreground/70">—</span> : fmtDate(String(value), 'dd MMM yy')
-                            ) : value == null || value === '' ? (
-                              <span className="text-muted-foreground/70">—</span>
-                            ) : (
-                              String(value)
-                            )}
+                            {content}
                           </TableCell>
                         );
                       })}
-                      <TableCell className="sticky right-0 z-10 bg-inherit px-2 py-2">
-                        <div className="flex items-center justify-center gap-1.5">
+                      <TableCell className="sticky right-0 z-10 bg-card p-0 align-middle">
+                        <div className={cn('flex items-center justify-center gap-1.5 px-2 py-2', tone.cls)}>
                           <Button variant="ghost" size="icon" className="size-7" aria-label={`View ${r.employee_name}`} title="View file, appointment & change history" onClick={() => setViewing(r)}>
                             <Eye size={14} />
                           </Button>
@@ -794,7 +1053,7 @@ export function IcpTrackerPage() {
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-emerald-500/[0.16]" /> Emirates ID received</span>
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-muted/40" /> No expiry date</span>
         <span className="ml-auto hidden items-center gap-1.5 md:flex">
-          <History size={11} /> Click a cell to edit · Enter moves down · Tab right · Ctrl+Z undo · Ctrl+S save
+          <History size={11} /> Click a cell to edit · Enter moves down · Tab right · Ctrl+Z undoes any action · Ctrl+S save
         </span>
       </div>
 
@@ -916,6 +1175,7 @@ export function IcpTrackerPage() {
         employees={employees.filter((e) => e.status === 'active')}
         defaultCompanyId={allCompanies ? companies?.[0]?.id ?? '' : sheetId}
         onClose={() => setManualTarget(null)}
+        onSaved={handleRecordSaved}
       />
 
       {/* ---- view dialog (full record + histories) ---- */}
@@ -957,6 +1217,18 @@ export function IcpTrackerPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* ---- hourly expiry alert modal (flashes every hour) ---- */}
+      <IcpExpiryAlertModal
+        records={records ?? []}
+        onOpenRecord={(rec) => {
+          // jump to the owning company sheet with the record's file open
+          setSearch('');
+          setView('all');
+          setSheetId(rec.company_id);
+          setViewing(rec);
+        }}
+      />
 
       {isDemoMode && (
         <p className="px-1 text-[11px] text-muted-foreground/70">

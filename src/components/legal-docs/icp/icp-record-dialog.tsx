@@ -62,7 +62,7 @@ const EMPTY: FormState = {
 };
 
 export function IcpRecordDialog({
-  open, mode, record, companies, branches, employees, defaultCompanyId, onClose, onDelete,
+  open, mode, record, companies, branches, employees, defaultCompanyId, onClose, onDelete, onSaved,
 }: {
   open: boolean;
   mode: 'create' | 'edit' | 'view';
@@ -73,6 +73,8 @@ export function IcpRecordDialog({
   defaultCompanyId: string;
   onClose: () => void;
   onDelete?: (r: IcpTrackingRecord) => void;
+  /** reports the finished save to the sheet — (before, after) powers Ctrl+Z. */
+  onSaved?: (before: IcpTrackingRecord | null, after: IcpTrackingRecord) => void;
 }) {
   const [form, setForm] = useState<FormState>(EMPTY);
   const [saving, setSaving] = useState(false);
@@ -136,7 +138,7 @@ export function IcpRecordDialog({
     }
     setSaving(true);
     try {
-      await dataApi.saveIcpRecord({
+      const saved = await dataApi.saveIcpRecord({
         id: record?.id,
         company_id: form.company_id,
         employee_id: form.employee_id,
@@ -164,6 +166,7 @@ export function IcpRecordDialog({
       toast.success(record ? 'Record updated' : 'Record added', {
         description: `${form.employee_name.trim()} — ${cname} sheet.`,
       });
+      onSaved?.(record ?? null, saved);
       onClose();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not save the record');

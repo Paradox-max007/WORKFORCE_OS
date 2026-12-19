@@ -178,7 +178,6 @@ export function IcpTrackerPage() {
   // dialogs
   const [importMode, setImportMode] = useState<'paste' | 'excel' | null>(null);
   const [manualTarget, setManualTarget] = useState<{ mode: 'create' | 'edit'; record?: IcpTrackingRecord } | null>(null);
-  const [viewing, setViewing] = useState<IcpTrackingRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<IcpTrackingRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [booking, setBooking] = useState<IcpTrackingRecord | null>(null);
@@ -210,7 +209,8 @@ export function IcpTrackerPage() {
 
   // ---- deep link from the GLOBAL expiry alert ("Go to record" — can fire
   //      from any page): jump to the owning company sheet with the record's
-  //      file open. One-shot: the id is cleared as soon as it is consumed. ----
+  //      DEDICATED details page open (the store already opened it). One-shot:
+  //      the id is cleared as soon as it is consumed. ----
   const icpFocusRecordId = useAppStore((s) => s.icpFocusRecordId);
   useEffect(() => {
     if (!icpFocusRecordId || !records) return;
@@ -220,7 +220,6 @@ export function IcpTrackerPage() {
     setSearch('');
     setView('all');
     setSheetId(rec.company_id);
-    setViewing(rec);
   }, [icpFocusRecordId, records]);
 
   // ---- persisted column chrome ----------------------------------------------
@@ -558,7 +557,6 @@ export function IcpTrackerPage() {
       const ids = new Set(fresh.map((r) => r.id));
       setEditor((e) => (e && !ids.has(e.rowId) ? null : e));
       setActive((a) => (a && !ids.has(a.rowId) ? null : a));
-      setViewing((v) => (v && !ids.has(v.id) ? null : v));
       setDeleteTarget((d) => (d && !ids.has(d.id) ? null : d));
     }
   };
@@ -571,7 +569,6 @@ export function IcpTrackerPage() {
       pushStep({ kind: 'delete', label: `record ${deleteTarget.employee_name} deleted`, records: [deleteTarget] });
       toast.success('Record deleted', { description: `${deleteTarget.employee_name} — removed from the ${deleteTarget.company_name} sheet. Ctrl+Z restores it.` });
       setDeleteTarget(null);
-      if (viewing?.id === deleteTarget.id) setViewing(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not delete the record');
     } finally {
@@ -626,7 +623,10 @@ export function IcpTrackerPage() {
   const isNativeTarget = (t: EventTarget | null): boolean =>
     t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 
-  const dialogsOpen = importMode !== null || manualTarget !== null || viewing !== null
+  // while the record's DEDICATED details page is open the sheet is hidden —
+  // its undo/redo listener must stay quiet (the details page owns the keys)
+  const viewingRecordId = useAppStore((s) => s.icpViewingRecordId);
+  const dialogsOpen = importMode !== null || manualTarget !== null || viewingRecordId !== null
     || deleteTarget !== null || booking !== null;
   const undoRedoRef = useRef({ undo: () => void runUndoRedo('undo'), redo: () => void runUndoRedo('redo') });
   useEffect(() => {
@@ -1024,7 +1024,7 @@ export function IcpTrackerPage() {
                       })}
                       <TableCell className="sticky right-0 z-10 bg-card p-0 align-middle">
                         <div className={cn('flex items-center justify-center gap-1.5 px-2 py-2', tone.cls)}>
-                          <Button variant="ghost" size="icon" className="size-7" aria-label={`View ${r.employee_name}`} title="View file, appointment & change history" onClick={() => setViewing(r)}>
+                          <Button variant="ghost" size="icon" className="size-7" aria-label={`View ${r.employee_name}`} title="Open the full record file" onClick={() => useAppStore.getState().openIcpRecord(r.id)}>
                             <Eye size={14} />
                           </Button>
                           <Button variant="ghost" size="icon" className="size-7" aria-label={`Edit ${r.employee_name}`} title="Edit the full record" onClick={() => setManualTarget({ mode: 'edit', record: r })}>
@@ -1183,19 +1183,6 @@ export function IcpTrackerPage() {
         defaultCompanyId={allCompanies ? companies?.[0]?.id ?? '' : sheetId}
         onClose={() => setManualTarget(null)}
         onSaved={handleRecordSaved}
-      />
-
-      {/* ---- view dialog (full record + histories) ---- */}
-      <IcpRecordDialog
-        open={viewing !== null}
-        mode="view"
-        record={viewing}
-        companies={companies ?? []}
-        branches={branches}
-        employees={[]}
-        defaultCompanyId=""
-        onClose={() => setViewing(null)}
-        onDelete={(r) => { setViewing(null); setDeleteTarget(r); }}
       />
 
       {/* ---- delete confirm ---- */}

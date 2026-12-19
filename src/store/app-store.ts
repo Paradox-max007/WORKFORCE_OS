@@ -125,6 +125,11 @@ interface AppStore {
    *  "Go to record" button (it can fire from any page): opens Legal /
    *  Documentation with that record's file open. Consumed once by the sheet. */
   icpFocusRecordId: string | null;
+  /** ICP record whose DEDICATED details page is open inside Legal /
+   *  Documentation. The tracker sheet stays mounted underneath (hidden), so
+   *  Back returns to the EXACT list state — filters, search, sheet tab, sort,
+   *  scroll and undo history. */
+  icpViewingRecordId: string | null;
   navigateTo: (view: AppView) => void;
   navigateToNotifications: (tab?: 'requests' | 'warnings' | 'fines' | 'letters') => void;
   navigateToEmployees: (filter?: string) => void;
@@ -164,10 +169,15 @@ interface AppStore {
    *  of one site (time card PDF + timesheet XLSX/PDF per month). */
   navigateToSiteTimesheets: (siteId: string) => void;
   /** Legal / Documentation deep link — opens the ICP sheet with the given
-   *  record's file open (the global hourly expiry alert's "Go to record"). */
+   *  record's file open (the global hourly expiry alert's "Go to record").
+   *  Also opens the record's DEDICATED details page directly. */
   navigateToIcpRecord: (recordId: string) => void;
   /** Clear the pending ICP deep link (one-shot consumption). */
   clearIcpFocusRecord: () => void;
+  /** Open one ICP record's dedicated details page (Legal / Documentation). */
+  openIcpRecord: (recordId: string) => void;
+  /** Leave the details page — Back to the sheet with its state intact. */
+  closeIcpRecord: () => void;
   setSidebarOpen: (open: boolean) => void;
   consumeEmployeeFilter: () => string;
 }
@@ -192,6 +202,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   advanceBookFocus: null,
   selectedSiteId: null,
   icpFocusRecordId: null,
+  icpViewingRecordId: null,
   navigateTo: (view) => set(
     // plain sidebar navigation to the hub always opens the default Requests
     // tab — only the deep links (navigateToNotifications) preselect a tab
@@ -220,8 +231,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   navigateToSiteTimesheets: (siteId) =>
     set({ currentView: 'site_timesheets', selectedSiteId: siteId }),
   navigateToIcpRecord: (recordId) =>
-    set({ currentView: 'legal_docs', icpFocusRecordId: recordId }),
+    set({ currentView: 'legal_docs', icpFocusRecordId: recordId, icpViewingRecordId: recordId }),
   clearIcpFocusRecord: () => set({ icpFocusRecordId: null }),
+  openIcpRecord: (recordId) => set({ currentView: 'legal_docs', icpViewingRecordId: recordId }),
+  closeIcpRecord: () => set({ icpViewingRecordId: null }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   consumeEmployeeFilter: () => {
     const f = get().employeeFilter;

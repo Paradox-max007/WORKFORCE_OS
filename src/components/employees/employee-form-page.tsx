@@ -562,9 +562,12 @@ export function EmployeeFormPage() {
             navigateToEmployees();
             return;
           }
-          // preselect the branch that owns the employee's current site (super
-          // admin); a normal admin starts from their own granted branches
-          const empBranch = sts.find((s) => s.id === emp.current_site_id)?.branch_id ?? null;
+          // preselect the employee's branch — the EXPLICIT saved pick first,
+          // then the branch that owns the current site (super admin); a
+          // normal admin starts from their own granted branches
+          const empBranch = emp.branch_id
+            ?? sts.find((s) => s.id === emp.current_site_id)?.branch_id
+            ?? null;
           if (isSuperAdmin) {
             setBranchSel(empBranch ?? 'all');
           } else {
@@ -1050,6 +1053,14 @@ export function EmployeeFormPage() {
     const payload: EmployeeInput = {
       ...form,
       opening_hours: parsedOpening,
+      // the picked branch is SAVED on the employee profile (it also narrows
+      // the site list above). "All branches" (super admin) keeps whatever
+      // branch the employee already has — the site's branch then shows.
+      branch_id: branchSel !== 'all'
+        ? branchSel
+        : isEdit
+          ? editingEmployee?.branch_id ?? null
+          : null,
       full_name: form.full_name.trim(),
       employee_code: isEdit ? undefined : (manualCode || null),
       nationality: nullify(form.nationality),
@@ -1363,9 +1374,9 @@ export function EmployeeFormPage() {
                 </Select>
                 <p className="text-[11px] text-muted-foreground">
                   {isSuperAdmin
-                    ? 'Pick a branch to narrow the site list — the employee joins the branch of the site you select.'
+                    ? 'Saved as the employee\u2019s branch — it also narrows the site list. “All branches” keeps the branch of the site you pick.'
                     : (branches ?? []).length > 0
-                      ? 'Employees you add are placed in your assigned branches.'
+                      ? 'Saved as the employee\u2019s branch — pick from your assigned branches.'
                       : 'No branch access yet — pick from your directly assigned sites below.'}
                 </p>
               </div>

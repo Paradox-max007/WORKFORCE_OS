@@ -198,9 +198,11 @@ export function EmployeePage() {
       // are site-free (archived) → the scope check is skipped for them.
       if (!viewingCancelled && effectiveSiteIds && (!e.current_site_id || !effectiveSiteIds.has(e.current_site_id))) return false;
       // super-admin Branch dropdown + Site filter (working roster only —
-      // cancelled employees have no current site by definition)
+      // cancelled employees have no current site by definition).
+      // effective branch = the EXPLICIT employee branch when set, otherwise
+      // the branch owning the current site
       if (!viewingCancelled && branchFilter !== 'all') {
-        const b = e.current_site_id ? branchIdOfSite.get(e.current_site_id) : null;
+        const b = e.branch_id ?? (e.current_site_id ? branchIdOfSite.get(e.current_site_id) ?? null : null);
         if (b !== branchFilter) return false;
       }
       if (!viewingCancelled && siteFilter !== 'all' && e.current_site_id !== siteFilter) return false;

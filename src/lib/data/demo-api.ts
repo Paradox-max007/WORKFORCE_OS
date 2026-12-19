@@ -169,8 +169,10 @@ const notifySuperAdmins = (title: string, message: string, type: Notification['t
 const attachEmployeeVM = (e: Employee): EmployeeVM => ({
   ...e,
   site_name: e.current_site_id ? db.sites.find((s) => s.id === e.current_site_id)?.name ?? null : null,
-  // owner branch of the current site (null = idle or site without a branch)
+  // the employee's branch — the EXPLICIT branch (form pick) wins; otherwise
+  // the owner branch of the current site (null = idle or site without a branch)
   branch_name: (() => {
+    if (e.branch_id) return db.branches.find((b) => b.id === e.branch_id)?.name ?? null;
     const site = e.current_site_id ? db.sites.find((s) => s.id === e.current_site_id) : undefined;
     return site?.branch_id ? db.branches.find((b) => b.id === site.branch_id)?.name ?? null : null;
   })(),
@@ -814,7 +816,9 @@ export const demoApi = {
           ...b,
           site_count: siteIds.size,
           employee_count: db.employees.filter(
-            (e) => e.current_site_id != null && siteIds.has(e.current_site_id) && isRosterEmployee(e),
+            (e) => isRosterEmployee(e)
+              && (e.branch_id === b.id
+                || (e.current_site_id != null && siteIds.has(e.current_site_id))),
           ).length,
         };
       })
@@ -1205,6 +1209,7 @@ export const demoApi = {
       id_number: input.id_number || null,
       id_status: input.id_status,
       current_site_id: input.current_site_id || null,
+      branch_id: input.branch_id || null,
       camp_id: input.camp_id || null,
       camp_block: input.camp_id ? (input.camp_block ?? '').trim() || null : null,
       camp_room: input.camp_id ? (input.camp_room ?? '').trim() || null : null,
@@ -1300,6 +1305,9 @@ export const demoApi = {
       id_number: input.id_number || null,
       id_status: input.id_status,
       current_site_id: input.current_site_id || null,
+      // explicit branch: undefined keeps the stored pick (the site-move
+      // helpers omit it), null clears it back to the site's branch
+      branch_id: input.branch_id === undefined ? e.branch_id ?? null : input.branch_id || null,
       camp_id: input.camp_id || null,
       camp_block: input.camp_id ? (input.camp_block ?? '').trim() || null : null,
       camp_room: input.camp_id ? (input.camp_room ?? '').trim() || null : null,

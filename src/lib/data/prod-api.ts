@@ -715,21 +715,23 @@ export const prodApi = {
   // ---- employees ---------------------------------------------------------------
   async listEmployees(): Promise<EmployeeVM[]> {
     // the WORKING roster — cancelled (archived) and deleted employees are
-    // served by listCancelledEmployees / stay gone; both keep their records
-    // site → owning branch (branch_name) comes along via the nested embed
+    // served by listCancelledEmployees / stay gone; both keep their records.
+    // branch_name prefers the EXPLICIT employee branch (employee.branch_id)
+    // and falls back to the owning branch of the current site.
     const { data, error } = await sb().from('employee')
-      .select('*, site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
+      .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
       .in('status', ['active', 'pending_deletion'])
       .order('created_at');
     assertOk(error);
     return ((data ?? []) as unknown as {
+      branch: { name: string } | null;
       site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null; camp: { name: string } | null;
       trade: { name: string } | null; card_type: { name: string } | null;
       [k: string]: unknown;
     }[]).map((row) => ({
       ...(row as unknown as EmployeeVM),
       site_name: row.site?.name ?? null,
-      branch_name: row.site?.branch?.name ?? null,
+      branch_name: row.branch?.name ?? row.site?.branch?.name ?? null,
       leader_site_name: row.leader_site?.name ?? null,
       camp_name: row.camp?.name ?? null,
       trade_name: row.trade?.name ?? null,
@@ -749,18 +751,19 @@ export const prodApi = {
    *  All past records remain available and restorable. */
   async listCancelledEmployees(): Promise<EmployeeVM[]> {
     const { data, error } = await sb().from('employee')
-      .select('*, site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
+      .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
       .in('status', ['cancelled', 'deleted'])
       .order('updated_at', { ascending: false });
     assertOk(error);
     return ((data ?? []) as unknown as {
+      branch: { name: string } | null;
       site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null; camp: { name: string } | null;
       trade: { name: string } | null; card_type: { name: string } | null;
       [k: string]: unknown;
     }[]).map((row) => ({
       ...(row as unknown as EmployeeVM),
       site_name: row.site?.name ?? null,
-      branch_name: row.site?.branch?.name ?? null,
+      branch_name: row.branch?.name ?? row.site?.branch?.name ?? null,
       leader_site_name: row.leader_site?.name ?? null,
       camp_name: row.camp?.name ?? null,
       trade_name: row.trade?.name ?? null,

@@ -1411,6 +1411,9 @@ function loadDB(): DemoDB {
         if (!parsed.branches) parsed.branches = [];
         if (!parsed.branchAssignments) parsed.branchAssignments = [];
         parsed.sites?.forEach((s) => { if (s.branch_id === undefined) s.branch_id = null; });
+        // employee.branch_id (explicit employee branch) shipped without a
+        // version bump — heal older shapes defensively to null
+        parsed.employees?.forEach((e) => { if (e.branch_id === undefined) e.branch_id = null; });
         // settlements persisted before the editable-absent-deduction feature
         // were never hand-edited → flag heals to false
         parsed.payrollEmployees?.forEach((pe) => {

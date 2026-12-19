@@ -33,11 +33,16 @@ export function PdfZoomViewer({
   fileName,
   onDownload,
   onClose,
+  initialFit = 'width',
 }: {
   url: string;
   fileName: string;
   onDownload: () => void;
   onClose: () => void;
+  /** opening mode — 'actual' shows the pages at 100% (original size, the
+   *  document viewer's default); 'width' fits the first page to the pane
+   *  (the site timesheets viewer's default). */
+  initialFit?: 'width' | 'actual';
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -158,10 +163,13 @@ export function PdfZoomViewer({
     })();
   }, []);
 
-  // initial fit-to-width once loaded
+  // opening mode once loaded — ACTUAL SIZE (100%, original dimensions) for
+  // employee documents, fit-to-width for the site timesheets viewer
   useEffect(() => {
-    if (!loading && numPages > 0) applyFit('width');
-  }, [loading, numPages, applyFit]);
+    if (loading || numPages === 0) return;
+    if (initialFit === 'actual') { fitRef.current = 'none'; setZoom(1); }
+    else applyFit('width');
+  }, [loading, numPages]);
 
   const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 10) / 10));
 

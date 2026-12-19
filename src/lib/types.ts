@@ -131,6 +131,10 @@ export interface Employee {
   id_number: string | null;
   id_status: DocumentStatus | null;
   current_site_id: string | null;
+  /** Explicit employee branch — set from the Add / Edit Employee form. The
+   *  employee's displayed branch prefers this and falls back to the branch of
+   *  the current site (site-based grouping elsewhere is unaffected). */
+  branch_id?: string | null;
   camp_id: string | null;
   /** Block number within the assigned camp */
   camp_block: string | null;
@@ -159,7 +163,8 @@ export interface Employee {
 
 export interface EmployeeVM extends Employee {
   site_name: string | null;
-  /** owner branch of the employee's current site (null = idle / no branch) */
+  /** the employee's branch — the EXPLICIT branch (employee.branch_id) when
+   *  one is set, otherwise the owner branch of the current site */
   branch_name: string | null;
   leader_site_name: string | null;
   camp_name: string | null;
@@ -761,6 +766,10 @@ export interface EmployeeInput {
   id_number: string | null;
   id_status: DocumentStatus | null;
   current_site_id: string | null;
+  /** Branch picked in the Add / Edit Employee form — SAVED on the employee.
+   *  undefined = "leave the stored branch untouched" (used by the site-move
+   *  helpers); null = "no explicit branch" (falls back to the site's branch). */
+  branch_id?: string | null;
   camp_id: string | null;
   camp_block: string | null;
   camp_room: string | null;

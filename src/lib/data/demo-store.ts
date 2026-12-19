@@ -37,7 +37,7 @@ import {
   type Warning,
 } from '@/lib/types';
 import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_SITE_SETTINGS } from '@/lib/types';
-import { calcIcpAlertDate } from '@/lib/icp';
+import { calcIcpAlertDate, cleanIcpNationality, icpTotal } from '@/lib/icp';
 import { refreshPayrollPeriod } from './demo-salary';
 
 export interface DemoProfile extends Profile {
@@ -350,7 +350,11 @@ export interface DemoIcpRecord {
   appointment_booked_at: string | null;
   iloe: number | null;
   whi: number | null;
+  icp_fee: number | null;
+  fines: number | null;
   icp_id: string | null;
+  /** always ILOE + WHI + ICP fee + FINES — recomputed on every save and
+   *  when older rows are healed from localStorage */
   total_expenses: number | null;
   completed_at: string | null;
   created_by: string | null;
@@ -1268,6 +1272,8 @@ function seedDB(): DemoDB {
     appointment_booked_at: null,
     iloe: null,
     whi: null,
+    icp_fee: null,
+    fines: null,
     icp_id: null,
     total_expenses: null,
     completed_at: null,
@@ -1285,7 +1291,7 @@ function seedDB(): DemoDB {
       profession: 'Visa Holder - Employment', nationality: 'BURUNDI',
       actual_icp_expiry_date: eddyExpiry, calculated_expiry_date: calcAlert(eddyExpiry),
       icp_status: 'USED', branch_id: dubaiCentral.id, branch_name: dubaiCentral.name,
-      class: 'B', tracking_status: 'pending', iloe: 120, whi: 45, total_expenses: 315,
+      class: 'B', tracking_status: 'pending', iloe: 120, whi: 45, icp_fee: 150, fines: 15, total_expenses: 330,
     }),
     mkIcp(arabianShield, 'SALAMUDEEN ABUBAKAR', {
       arabic_name: 'سلام الدين ابو بكر', unified_number: '89011507',
@@ -1302,7 +1308,7 @@ function seedDB(): DemoDB {
     mkIcp(arabianShield, 'GRACE ACHIENG', {
       unified_number: '89011519', nationality: 'KENYA',
       actual_icp_expiry_date: dOffIcp(-2), icp_status: 'USED',
-      tracking_status: 'pending', total_expenses: 180,
+      tracking_status: 'pending', iloe: 60, icp_fee: 120, total_expenses: 180,
     }),
     mkIcp(gulfContracting, 'TESFAYE GEBRE', {
       arabic_name: 'تسفاى جبرى', unified_number: '89011601',
@@ -1435,9 +1441,17 @@ function loadDB(): DemoDB {
         if (!parsed.icpAppointments) parsed.icpAppointments = [];
         if (!parsed.icpHistory) parsed.icpHistory = [];
         if (!parsed.icpNotificationLogs) parsed.icpNotificationLogs = [];
-        // heal the calculated date in case an older demo row lost it
+        // heal the calculated date in case an older demo row lost it, and
+        // migrate rows saved before ICP fee / fines existed: backfill the new
+        // columns, strip status wording the nationality parser used to keep
+        // ("BURUNDI NEARLY") and recompute the total from the components
+        // (ILOE + WHI + ICP fee + FINES — manual totals are no longer kept)
         parsed.icpRecords?.forEach((r) => {
           r.calculated_expiry_date = calcIcpAlertDate(r.actual_icp_expiry_date);
+          if (r.icp_fee === undefined) r.icp_fee = null;
+          if (r.fines === undefined) r.fines = null;
+          r.nationality = cleanIcpNationality(r.nationality);
+          r.total_expenses = icpTotal(r);
         });
         // uniform material catalog shipped without a version bump — heal the
         // stock to the default materials; older uniform entries keep their

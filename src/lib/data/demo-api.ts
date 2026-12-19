@@ -108,7 +108,9 @@ import {
 } from './demo-store';
 import {
   calcIcpAlertDate,
+  cleanIcpNationality,
   icpCycleKey,
+  icpTotal,
   isIcpNotificationEligible,
   ICP_STATUS_LABEL,
 } from '@/lib/icp';
@@ -2542,6 +2544,15 @@ export const demoApi = {
     };
     const num = (v: number | null | undefined): number | null =>
       v == null || Number.isNaN(v) ? null : v;
+    /** TOTAL = ILOE + WHI + ICP fee + FINES — the stored total is ALWAYS
+     *  recomputed from the components; a client-sent total is ignored. */
+    const fees = {
+      iloe: num(input.iloe),
+      whi: num(input.whi),
+      icp_fee: num(input.icp_fee),
+      fines: num(input.fines),
+    };
+    const total = icpTotal(fees);
 
     const actual = date(input.actual_icp_expiry_date);
     const calculated = calcIcpAlertDate(actual); // NEVER trust the client copy
@@ -2566,7 +2577,7 @@ export const demoApi = {
       existing.arabic_name = text(input.arabic_name);
       existing.unified_number = (input.unified_number ?? '').trim();
       existing.profession = text(input.profession);
-      existing.nationality = text(input.nationality);
+      existing.nationality = cleanIcpNationality(text(input.nationality));
       existing.actual_icp_expiry_date = actual;
       existing.calculated_expiry_date = calculated;
       existing.icp_status = text(input.icp_status);
@@ -2575,10 +2586,12 @@ export const demoApi = {
       existing.class = text(input.class);
       existing.tracking_status = input.tracking_status;
       existing.appointment_date = date(input.appointment_date);
-      existing.iloe = num(input.iloe);
-      existing.whi = num(input.whi);
+      existing.iloe = fees.iloe;
+      existing.whi = fees.whi;
+      existing.icp_fee = fees.icp_fee;
+      existing.fines = fees.fines;
       existing.icp_id = text(input.icp_id);
-      existing.total_expenses = num(input.total_expenses);
+      existing.total_expenses = total;
 
       this.applyIcpWorkflow(existing, prevStatus, prevDate, me?.id ?? null);
       existing.updated_at = nowISO();
@@ -2597,7 +2610,7 @@ export const demoApi = {
       arabic_name: text(input.arabic_name),
       unified_number: (input.unified_number ?? '').trim(),
       profession: text(input.profession),
-      nationality: text(input.nationality),
+      nationality: cleanIcpNationality(text(input.nationality)),
       actual_icp_expiry_date: actual,
       calculated_expiry_date: calculated,
       icp_status: text(input.icp_status),
@@ -2608,10 +2621,12 @@ export const demoApi = {
       appointment_date: date(input.appointment_date),
       appointment_booked_by: null,
       appointment_booked_at: null,
-      iloe: num(input.iloe),
-      whi: num(input.whi),
+      iloe: fees.iloe,
+      whi: fees.whi,
+      icp_fee: fees.icp_fee,
+      fines: fees.fines,
       icp_id: text(input.icp_id),
-      total_expenses: num(input.total_expenses),
+      total_expenses: total,
       completed_at: null,
       created_by: me?.id ?? null,
       created_at: nowISO(),
@@ -2689,7 +2704,8 @@ export const demoApi = {
     const FIELDS: (keyof DemoIcpRecord)[] = [
       'employee_name', 'arabic_name', 'unified_number', 'profession', 'nationality',
       'actual_icp_expiry_date', 'icp_status', 'branch_name', 'class',
-      'tracking_status', 'appointment_date', 'iloe', 'whi', 'icp_id', 'total_expenses',
+      'tracking_status', 'appointment_date', 'iloe', 'whi', 'icp_fee', 'fines',
+      'icp_id', 'total_expenses',
     ];
     const changes = FIELDS
       .filter((f) => String(before[f] ?? '') !== String(rec[f] ?? ''))
@@ -2757,7 +2773,7 @@ export const demoApi = {
         dup.employee_name = row.employee_name.trim();
         dup.arabic_name = row.arabic_name ?? dup.arabic_name;
         dup.profession = row.profession ?? dup.profession;
-        dup.nationality = row.nationality ?? dup.nationality;
+        dup.nationality = cleanIcpNationality(row.nationality) ?? dup.nationality;
         dup.icp_status = row.icp_status ?? dup.icp_status;
         if (row.actual_icp_expiry_date) {
           dup.actual_icp_expiry_date = row.actual_icp_expiry_date;
@@ -2800,6 +2816,8 @@ export const demoApi = {
         appointment_booked_at: null,
         iloe: null,
         whi: null,
+        icp_fee: null,
+        fines: null,
         icp_id: null,
         total_expenses: null,
         completed_at: null,

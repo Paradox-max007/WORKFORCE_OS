@@ -591,10 +591,14 @@ export interface IcpTrackingRecord {
   appointment_date: string | null;
   appointment_booked_by_name: string | null;
   appointment_booked_at: string | null;
-  /** manual numeric fields (ILOE / WHI) */
+  /** manual numeric fields (ILOE / WHI / ICP fee / fines) */
   iloe: number | null;
   whi: number | null;
+  icp_fee: number | null;
+  fines: number | null;
   icp_id: string | null;
+  /** ALWAYS ILOE + WHI + ICP fee + FINES — computed by the data layer
+   *  (null when all four components are empty), never a manual entry */
   total_expenses: number | null;
   /** stamped when Emirates ID Received */
   completed_at: string | null;
@@ -623,7 +627,10 @@ export interface IcpRecordInput {
   appointment_date?: string | null;
   iloe?: number | null;
   whi?: number | null;
+  icp_fee?: number | null;
+  fines?: number | null;
   icp_id?: string | null;
+  /** ignored by the data layer — the total is always computed */
   total_expenses?: number | null;
   /** the updated_at the editor last saw — mismatch rejects the save */
   expected_updated_at?: string | null;

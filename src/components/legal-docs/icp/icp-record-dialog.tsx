@@ -19,7 +19,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmployeeCombobox } from '@/components/shared/employee-combobox';
 import { dataApi } from '@/lib/data';
-import { ICP_TRACKING_STATUSES } from '@/lib/icp';
+import { icpTotal, ICP_TRACKING_STATUSES } from '@/lib/icp';
 import { fmtDate, fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type {
@@ -49,14 +49,16 @@ interface FormState {
   appointment_date: string;
   iloe: string;
   whi: string;
+  icp_fee: string;
+  fines: string;
   icp_id: string;
-  total_expenses: string;
 }
 
 const EMPTY: FormState = {
   company_id: '', employee_id: null, employee_name: '', arabic_name: '', unified_number: '',
   profession: '', nationality: '', actual_icp_expiry_date: '', icp_status: '', branch_id: 'none',
-  class: '', tracking_status: 'pending', appointment_date: '', iloe: '', whi: '', icp_id: '', total_expenses: '',
+  class: '', tracking_status: 'pending', appointment_date: '',
+  iloe: '', whi: '', icp_fee: '', fines: '', icp_id: '',
 };
 
 export function IcpRecordDialog({
@@ -96,8 +98,9 @@ export function IcpRecordDialog({
         appointment_date: record.appointment_date ?? '',
         iloe: record.iloe == null ? '' : String(record.iloe),
         whi: record.whi == null ? '' : String(record.whi),
+        icp_fee: record.icp_fee == null ? '' : String(record.icp_fee),
+        fines: record.fines == null ? '' : String(record.fines),
         icp_id: record.icp_id ?? '',
-        total_expenses: record.total_expenses == null ? '' : String(record.total_expenses),
       });
     } else {
       setForm({ ...EMPTY, company_id: defaultCompanyId || companies[0]?.id || '' });
@@ -114,6 +117,14 @@ export function IcpRecordDialog({
   }, [open, mode, record]);
 
   const set = (k: keyof FormState, v: string | null) => setForm((f) => ({ ...f, [k]: v ?? '' }));
+
+  const feeValue = (v: string): number | null => (v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+  const computedTotal = icpTotal({
+    iloe: feeValue(form.iloe),
+    whi: feeValue(form.whi),
+    icp_fee: feeValue(form.icp_fee),
+    fines: feeValue(form.fines),
+  });
 
   const save = async () => {
     if (saving) return;
@@ -142,8 +153,11 @@ export function IcpRecordDialog({
         appointment_date: form.appointment_date || null,
         iloe: form.iloe === '' ? null : Number(form.iloe),
         whi: form.whi === '' ? null : Number(form.whi),
+        icp_fee: form.icp_fee === '' ? null : Number(form.icp_fee),
+        fines: form.fines === '' ? null : Number(form.fines),
         icp_id: form.icp_id || null,
-        total_expenses: form.total_expenses === '' ? null : Number(form.total_expenses),
+        // total_expenses is NOT sent — the data layer computes
+        // ILOE + WHI + ICP fee + FINES on every save
         expected_updated_at: record?.updated_at ?? null,
       });
       const cname = companies.find((c) => c.id === form.company_id)?.name ?? 'the company';
@@ -193,8 +207,10 @@ export function IcpRecordDialog({
               <Detail label="Booked by" value={record.appointment_booked_by_name ?? '—'} />
               <Detail label="ILOE" value={record.iloe == null ? '—' : String(record.iloe)} />
               <Detail label="WHI" value={record.whi == null ? '—' : String(record.whi)} />
+              <Detail label="ICP fee" value={record.icp_fee == null ? '—' : String(record.icp_fee)} />
+              <Detail label="Fines" value={record.fines == null ? '—' : String(record.fines)} />
               <Detail label="ICP ID" value={record.icp_id ?? '—'} mono />
-              <Detail label="Total expenses" value={record.total_expenses == null ? '—' : String(record.total_expenses)} />
+              <Detail label="Total (ILOE+WHI+ICP+FINES)" value={icpTotal(record) == null ? '—' : String(icpTotal(record))} />
               <Detail label="Completed" value={record.completed_at ? fmtDateTime(record.completed_at) : '—'} />
             </div>
 
@@ -315,11 +331,19 @@ export function IcpRecordDialog({
               <Field label="WHI">
                 <Input type="number" className="h-10" value={form.whi} onChange={(e) => set('whi', e.target.value)} />
               </Field>
+              <Field label="ICP fee">
+                <Input type="number" className="h-10" value={form.icp_fee} onChange={(e) => set('icp_fee', e.target.value)} />
+              </Field>
+              <Field label="Fines (if any)">
+                <Input type="number" className="h-10" value={form.fines} onChange={(e) => set('fines', e.target.value)} />
+              </Field>
               <Field label="ICP ID">
                 <Input className="h-10 font-mono" value={form.icp_id} onChange={(e) => set('icp_id', e.target.value)} />
               </Field>
-              <Field label="Total expenses">
-                <Input type="number" className="h-10" value={form.total_expenses} onChange={(e) => set('total_expenses', e.target.value)} />
+              <Field label="Total (auto: ILOE + WHI + ICP + FINES)">
+                <div className="flex h-10 items-center rounded-md border bg-muted/40 px-3 text-sm font-medium tabular-nums">
+                  {computedTotal == null ? <span className="text-muted-foreground/70">—</span> : computedTotal}
+                </div>
               </Field>
             </div>
             {form.tracking_status === 'appointment_taken' && !form.appointment_date && (

@@ -11,7 +11,7 @@
 
 import jsPDF from 'jspdf';
 import type { IcpTrackingRecord } from '@/lib/types';
-import { ICP_STATUS_LABEL, icpRowTone } from '@/lib/icp';
+import { ICP_STATUS_LABEL, icpRowTone, icpTotal } from '@/lib/icp';
 
 interface ExportCol {
   label: string;
@@ -33,8 +33,10 @@ const BASE_COLS: ExportCol[] = [
   { label: 'APPOINTMENT DATE', get: (r) => r.appointment_date ?? '—', w: 22 },
   { label: 'ILOE', get: (r) => r.iloe == null ? '—' : String(r.iloe), w: 12 },
   { label: 'WHI', get: (r) => r.whi == null ? '—' : String(r.whi), w: 12 },
+  { label: 'ICP', get: (r) => r.icp_fee == null ? '—' : String(r.icp_fee), w: 12 },
+  { label: 'FINES', get: (r) => r.fines == null ? '—' : String(r.fines), w: 12 },
   { label: 'ICP ID', get: (r) => r.icp_id ?? '—', w: 16 },
-  { label: 'TOTAL EXPENSES', get: (r) => r.total_expenses == null ? '—' : String(r.total_expenses), w: 18 },
+  { label: 'TOTAL EXPENSES', get: (r) => icpTotal(r) == null ? '—' : String(icpTotal(r)), w: 18 },
 ];
 
 const COMPANY_COL: ExportCol = { label: 'COMPANY', get: (r) => r.company_name, w: 30 };

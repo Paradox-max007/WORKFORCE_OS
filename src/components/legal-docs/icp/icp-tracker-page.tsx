@@ -9,10 +9,11 @@
 //   • an "All Companies" consolidated sheet + one sheet per company (tabs
 //     below the table, like an Excel workbook). Editing in All Companies
 //     updates the ORIGINAL company record (rows keep their company_id);
-//   • 16 PRD columns with inline cell editing, keyboard flow (Enter = save &
+//   • 18 PRD columns with inline cell editing, keyboard flow (Enter = save &
 //     move down, Tab = save & move right, Escape = cancel), Ctrl+Z / Ctrl+Y
 //     undo-redo, Ctrl+S save nudge, column resize + hide/show, sortable
 //     headers (default = the PRD §5.2 priority) and Excel-style cell borders;
+//     TOTAL EXPENSES is computed (ILOE + WHI + ICP + FINES), never typed;
 //   • PRD §5.4 row colour coding and the §6 appointment workflow (booking an
 //     appointment requires a date — the mandatory-date dialog stamps the
 //     booker + time and stops the hourly reminders);
@@ -50,7 +51,7 @@ import { EmptyState, SkeletonRows, StatCard } from '@/components/shared/primitiv
 import { dataApi, isDemoMode } from '@/lib/data';
 import { exportIcpExcel, exportIcpPdf } from '@/lib/icp-export';
 import {
-  ICP_TRACKING_STATUSES, icpDaysLeft, icpRowTone, icpSortBucket,
+  cleanIcpNationality, ICP_TRACKING_STATUSES, icpDaysLeft, icpRowTone, icpSortBucket, icpTotal,
 } from '@/lib/icp';
 import { fmtDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -92,8 +93,10 @@ const ICP_COLS: IcpCol[] = [
   { key: 'appointment_date', label: 'APPOINTMENT DATE', w: 150, edit: 'date', sortable: true },
   { key: 'iloe', label: 'ILOE', w: 80, edit: 'number', sortable: true },
   { key: 'whi', label: 'WHI', w: 80, edit: 'number', sortable: true },
+  { key: 'icp_fee', label: 'ICP', w: 80, edit: 'number', sortable: true },
+  { key: 'fines', label: 'FINES', w: 80, edit: 'number', sortable: true },
   { key: 'icp_id', label: 'ICP ID', w: 110, edit: 'text', sortable: true },
-  { key: 'total_expenses', label: 'TOTAL EXPENSES', w: 130, edit: 'number', sortable: true },
+  { key: 'total_expenses', label: 'TOTAL EXPENSES', w: 130, sortable: true },
 ];
 
 const ALL_SHEET = '__all__';
@@ -319,6 +322,8 @@ export function IcpTrackerPage() {
     appointment_date: r.appointment_date,
     iloe: r.iloe,
     whi: r.whi,
+    icp_fee: r.icp_fee,
+    fines: r.fines,
     icp_id: r.icp_id,
     total_expenses: r.total_expenses,
     expected_updated_at: r.updated_at,
@@ -327,6 +332,10 @@ export function IcpTrackerPage() {
 
   /** commit one cell (inline editor / clear / paste). prev is captured for undo. */
   const commitCell = async (r: IcpTrackingRecord, field: string, value: unknown) => {
+    // nationalities never keep the ICP listing's trailing status wording
+    if (field === 'nationality' && typeof value === 'string') {
+      value = cleanIcpNationality(value);
+    }
     const prev = (r as unknown as Record<string, unknown>)[field];
     if (String(prev ?? '') === String(value ?? '')) return true;
     setSavingCell(true);
@@ -599,16 +608,20 @@ export function IcpTrackerPage() {
                         key={col.key as string}
                         style={{ width: colWidth(col), minWidth: colWidth(col), ...(isSticky ? { left: stickyLeft } : {}), ...(col.key === 'no' ? { maxWidth: colWidth(col) } : {}) }}
                         className={cn(
-                          'group relative select-none px-3 py-2.5 text-xs uppercase tracking-wide text-muted-foreground',
+                          'group relative select-none whitespace-normal px-3 py-2.5 text-xs uppercase leading-snug tracking-wide text-muted-foreground',
                           (col.sortable || col.select) && 'cursor-pointer hover:text-foreground',
                           isSticky && 'sticky z-20 bg-card',
                           sort?.col === col.key && 'text-foreground',
                         )}
                         onClick={() => (col.sortable || col.select) && toggleSort(col.key as string)}
-                        title={col.key === 'calculated_expiry_date' ? 'Auto: actual ICP expiry − 5 calendar days' : undefined}
+                        title={
+                          col.key === 'calculated_expiry_date' ? 'Auto: actual ICP expiry − 5 calendar days'
+                            : col.key === 'total_expenses' ? 'Auto: ILOE + WHI + ICP + FINES'
+                              : undefined
+                        }
                       >
-                        <span className="flex items-center gap-1">
-                          {col.label}
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 leading-snug">
+                          <span className="[overflow-wrap:anywhere]">{col.label}</span>
                           {sort?.col === col.key && (
                             <span className="text-[9px]">{sort.dir === 'asc' ? '▲' : '▼'}</span>
                           )}
@@ -623,7 +636,7 @@ export function IcpTrackerPage() {
                       </TableHead>
                     );
                   })}
-                  <TableHead className="sticky right-0 z-20 w-[92px] bg-card px-3 py-2.5 text-right text-xs uppercase tracking-wide text-muted-foreground">
+                  <TableHead className="sticky right-0 z-20 w-[120px] bg-card px-3 py-2.5 text-center text-xs uppercase tracking-wide text-muted-foreground">
                     Actions
                   </TableHead>
                 </TableRow>
@@ -669,6 +682,7 @@ export function IcpTrackerPage() {
                               col.key === 'unified_number' && 'font-mono tabular-nums',
                               col.key === 'actual_icp_expiry_date' && days !== null && days < 0 && 'font-semibold text-rose-600 dark:text-rose-400',
                               col.key === 'calculated_expiry_date' && 'text-muted-foreground',
+                              (col.key === 'iloe' || col.key === 'whi' || col.key === 'icp_fee' || col.key === 'fines') && 'tabular-nums',
                               !!col.edit && 'cursor-text',
                             )}
                           >
@@ -728,6 +742,10 @@ export function IcpTrackerPage() {
                               />
                             ) : col.key === 'arabic_name' ? (
                               <span dir="rtl" className="block truncate">{value == null ? '—' : String(value)}</span>
+                            ) : col.key === 'total_expenses' ? (
+                              icpTotal(r) == null
+                                ? <span className="text-muted-foreground/70">—</span>
+                                : <span className="font-medium tabular-nums">{icpTotal(r)}</span>
                             ) : col.edit === 'date' ? (
                               value == null ? <span className="text-muted-foreground/70">—</span> : fmtDate(String(value), 'dd MMM yy')
                             ) : value == null || value === '' ? (
@@ -739,7 +757,7 @@ export function IcpTrackerPage() {
                         );
                       })}
                       <TableCell className="sticky right-0 z-10 bg-inherit px-2 py-2">
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex items-center justify-center gap-1.5">
                           <Button variant="ghost" size="icon" className="size-7" aria-label={`View ${r.employee_name}`} title="View file, appointment & change history" onClick={() => setViewing(r)}>
                             <Eye size={14} />
                           </Button>

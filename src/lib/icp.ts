@@ -142,8 +142,10 @@ export function icpCycleKey(recordId: string, profileId: string, at: Date = new 
 //
 // Robustness requirements (PRD §4.2 parser requirements): detect employee
 // boundaries, Arabic + English names, Unified Number, profession, dates in
-// the supported formats, nationality, ACTIVE/USED status, missing fields,
-// extra line breaks, inconsistent spacing — and keep the source block.
+// the supported formats, nationality (KNOWN list — status wording such as
+// "NEARLY EXPIRED" after the nationality is never kept), ACTIVE/USED status,
+// missing fields, extra line breaks, inconsistent spacing — and keep the
+// source block.
 
 /** date-ish token: 30/01/2027 · 30-01-2027 · 30.01.2027 · 2027-01-30 ·
  *  30 Jan 2027 · 30/01/27 */
@@ -156,8 +158,61 @@ const MONTHS: Record<string, number> = {
   november: 11, december: 12,
 };
 
-/** ICP status tokens seen on the profession line (last token). */
+/** ICP status tokens seen on the profession line (trailing token). */
 const ICP_STATUS_TOKENS = ['ACTIVE', 'USED', 'UNUSED', 'INACTIVE', 'EXPIRED', 'CANCELLED', 'VALID', 'SUSPENDED'];
+
+/** multi-word status phrases the ICP listing prints after the nationality
+ *  (e.g. "BURUNDI NEARLY EXPIRED USED") — matched on the token tail. */
+const ICP_STATUS_PHRASES = new Set([
+  'NEARLY EXPIRED', 'ALMOST EXPIRED', 'NEARLY EXPIRING', 'ALMOST EXPIRING',
+  'ABOUT TO EXPIRE', 'CLOSE TO EXPIRY', 'NEAR EXPIRY', 'ALMOST EXPIRY',
+  'ALMOST USED', 'NEARLY USED',
+]);
+
+/** words that can follow a nationality on the info line but are NEVER part
+ *  of it — status vocabulary + near-expiry wording ("BURUNDI NEARLY" bug). */
+const NATIONALITY_STOP_WORDS = new Set([
+  ...ICP_STATUS_TOKENS,
+  'NEARLY', 'ALMOST', 'ABOUT', 'CLOSE', 'TO', 'EXPIRE', 'EXPIRES',
+  'EXPIRING', 'EXPIRY', 'RENEW', 'RENEWAL', 'CANCEL', 'PENDING',
+]);
+
+/** Nationalities commonly seen on ICP listings (uppercase, trimmed). The
+ *  parser prefers the LONGEST known match so multi-word nationalities
+ *  (SRI LANKA, SOUTH AFRICA, UNITED KINGDOM…) survive, while unknown
+ *  trailing status wording is dropped. */
+const KNOWN_NATIONALITIES = new Set([
+  'AFGHANISTAN', 'ALBANIA', 'ALGERIA', 'ANDORRA', 'ANGOLA', 'ARGENTINA', 'ARMENIA',
+  'AUSTRALIA', 'AUSTRIA', 'AZERBAIJAN', 'BAHRAIN', 'BANGLADESH', 'BELARUS', 'BELGIUM',
+  'BENIN', 'BHUTAN', 'BOSNIA AND HERZEGOVINA', 'BOTSWANA', 'BRAZIL', 'BULGARIA',
+  'BURKINA FASO', 'BURUNDI', 'CAMBODIA', 'CAMEROON', 'CANADA',
+  'CENTRAL AFRICAN REPUBLIC', 'CHAD', 'CHILE', 'CHINA', 'COLOMBIA', 'COMOROS',
+  'CONGO', 'DEMOCRATIC REPUBLIC OF CONGO', 'COSTA RICA', 'COTE D\u2019IVOIRE',
+  'COTE D\'IVOIRE', 'IVORY COAST', 'CROATIA', 'CUBA', 'CYPRUS', 'CZECH REPUBLIC',
+  'DENMARK', 'DJIBOUTI', 'DOMINICAN REPUBLIC', 'ECUADOR', 'EGYPT', 'EL SALVADOR',
+  'EQUATORIAL GUINEA', 'ERITREA', 'ESTONIA', 'ESWATINI', 'SWAZILAND', 'ETHIOPIA',
+  'FIJI', 'FINLAND', 'FRANCE', 'GABON', 'GAMBIA', 'GEORGIA', 'GERMANY', 'GHANA',
+  'GREECE', 'GUINEA', 'GUINEA-BISSAU', 'GUYANA', 'HAITI', 'HONDURAS', 'HONG KONG',
+  'HUNGARY', 'ICELAND', 'INDIA', 'INDONESIA', 'IRAN', 'IRAQ', 'IRELAND', 'ISRAEL',
+  'ITALY', 'JAMAICA', 'JAPAN', 'JORDAN', 'KAZAKHSTAN', 'KENYA', 'KIRIBATI',
+  'KUWAIT', 'KYRGYZSTAN', 'LAOS', 'LATVIA', 'LEBANON', 'LESOTHO', 'LIBERIA',
+  'LIBYA', 'LITHUANIA', 'LUXEMBOURG', 'MACAU', 'MADAGASCAR', 'MALAWI', 'MALAYSIA',
+  'MALDIVES', 'MALI', 'MALTA', 'MAURITANIA', 'MAURITIUS', 'MEXICO', 'MOLDOVA',
+  'MONACO', 'MONGOLIA', 'MONTENEGRO', 'MOROCCO', 'MOZAMBIQUE', 'MYANMAR',
+  'NAMIBIA', 'NAURU', 'NEPAL', 'NETHERLANDS', 'HOLLAND', 'NEW ZEALAND',
+  'NICARAGUA', 'NIGER', 'NIGERIA', 'NORTH KOREA', 'NORTH MACEDONIA', 'MACEDONIA',
+  'NORWAY', 'OMAN', 'PAKISTAN', 'PALAU', 'PALESTINE', 'PANAMA', 'PAPUA NEW GUINEA',
+  'PARAGUAY', 'PERU', 'PHILIPPINES', 'POLAND', 'PORTUGAL', 'QATAR', 'ROMANIA',
+  'RUSSIA', 'RWANDA', 'SAMOA', 'SAUDI ARABIA', 'SENEGAL', 'SERBIA', 'SEYCHELLES',
+  'SIERRA LEONE', 'SINGAPORE', 'SLOVAKIA', 'SLOVENIA', 'SOMALIA', 'SOUTH AFRICA',
+  'SOUTH KOREA', 'KOREA', 'SOUTH SUDAN', 'SPAIN', 'SRI LANKA', 'SUDAN', 'SURINAME',
+  'SWEDEN', 'SWITZERLAND', 'SYRIA', 'TAIWAN', 'TAJIKISTAN', 'TANZANIA', 'THAILAND',
+  'TIMOR-LESTE', 'TOGO', 'TONGA', 'TRINIDAD AND TOBAGO', 'TUNISIA', 'TURKEY',
+  'TURKMENISTAN', 'TUVALU', 'UGANDA', 'UKRAINE', 'UNITED ARAB EMIRATES',
+  'UNITED KINGDOM', 'UK', 'BRITAIN', 'GREAT BRITAIN', 'ENGLAND', 'SCOTLAND',
+  'UNITED STATES', 'USA', 'US', 'AMERICA', 'URUGUAY', 'UZBEKISTAN', 'VANUATU',
+  'VATICAN', 'VENEZUELA', 'VIETNAM', 'YEMEN', 'ZAMBIA', 'ZIMBABWE',
+]);
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
@@ -227,21 +282,39 @@ function parseInfoLine(line: string): {
   }
 
   const before = dateIdx > 0 ? tokens.slice(0, dateIdx) : [];
-  const after = dateIdx >= 0 ? tokens.slice(dateIdx + 1) : tokens;
+  let after = dateIdx >= 0 ? tokens.slice(dateIdx + 1) : tokens;
 
-  // status = trailing token when it matches a known ICP status word
+  // status = trailing token(s): try the longest status phrase first ("NEARLY
+  // EXPIRED"), then the classic single status word ("USED")
   let icpStatus: string | null = null;
-  if (after.length >= 2 && ICP_STATUS_TOKENS.includes(after[after.length - 1].toUpperCase())) {
-    icpStatus = after.pop()!.toUpperCase();
+  for (let len = Math.min(3, after.length); len >= 1; len--) {
+    const tail = after.slice(after.length - len).join(' ').toUpperCase();
+    if (ICP_STATUS_PHRASES.has(tail) || (len === 1 && ICP_STATUS_TOKENS.includes(tail))) {
+      icpStatus = tail;
+      after = after.slice(0, after.length - len);
+      break;
+    }
   }
-  // nationality = ALL-CAPS token(s) immediately after the date
+
+  // nationality = the LONGEST known nationality starting right after the
+  // date (3 → 1 tokens), so "SRI LANKA" survives while status wording like
+  // "BURUNDI NEARLY" is trimmed to "BURUNDI". Unknown single ALL-CAPS words
+  // still pass through (minus stop words).
   let nationality: string | null = null;
-  const natParts: string[] = [];
-  while (after.length && /^[A-Z][A-Z'()-]*$/.test(after[0]) && after[0].toUpperCase() !== icpStatus) {
-    natParts.push(after.shift()!);
-    if (natParts.length === 3) break; // nationality never longer than 3 words
+  for (let len = Math.min(3, after.length); len >= 1 && !nationality; len--) {
+    const candidate = after.slice(0, len).join(' ').toUpperCase();
+    if (KNOWN_NATIONALITIES.has(candidate)) {
+      nationality = after.slice(0, len).join(' ');
+      after = after.slice(len);
+    }
   }
-  if (natParts.length) nationality = natParts.join(' ');
+  if (!nationality && after.length) {
+    const first = after[0].toUpperCase();
+    if (/^[A-Z][A-Z'\u2019()\-]*$/.test(after[0]) && !NATIONALITY_STOP_WORDS.has(first)
+        && first !== icpStatus) {
+      nationality = after.shift()!;
+    }
+  }
 
   const profession = before.join(' ').trim();
   return {
@@ -320,6 +393,47 @@ function buildRow(nameLines: string[], unifiedLine: string | null, infoLine: str
 }
 
 // ---------------------------------------------------------------------------
+// Nationality hygiene + the TOTAL EXPENSES formula (ILOE + WHI + ICP + FINES)
+// ---------------------------------------------------------------------------
+
+/** trailing status wording that is never part of a nationality — e.g. the
+ *  ICP listing's "BURUNDI NEARLY" / "BURUNDI NEARLY EXPIRED". */
+const NATIONALITY_STRIP_RE = new RegExp(
+  `\\s+(?:${[
+    ...ICP_STATUS_TOKENS,
+    'NEARLY', 'ALMOST', 'ABOUT', 'CLOSE', 'EXPIRE', 'EXPIRES', 'EXPIRING',
+    'EXPIRY', 'RENEW', 'RENEWAL', 'CANCEL', 'PENDING',
+  ].join('|')})\\s*$`,
+  'i',
+);
+
+/** Strip status wording a stored nationality picked up from the ICP listing
+ *  ("BURUNDI NEARLY" → "BURUNDI"). Applied on every save path + when older
+ *  demo rows are healed from localStorage. */
+export function cleanIcpNationality(v: string | null | undefined): string | null {
+  if (!v) return null;
+  let out = String(v).replace(/\s{2,}/g, ' ').trim();
+  for (;;) {
+    const next = out.replace(NATIONALITY_STRIP_RE, '').trim();
+    if (next === out) break;
+    out = next;
+  }
+  return out || null;
+}
+
+/** TOTAL = ILOE + WHI + ICP fee + FINES (each optional; null when ALL four
+ *  components are empty). Single source of truth for the sheet, dialogs and
+ *  exports — the data layer persists the same value on every save. */
+export function icpTotal(
+  r: Pick<IcpTrackingRecord, 'iloe' | 'whi' | 'icp_fee' | 'fines'>,
+): number | null {
+  const parts = [r.iloe, r.whi, r.icp_fee, r.fines]
+    .filter((v): v is number => v != null && !Number.isNaN(v));
+  if (parts.length === 0) return null;
+  return parts.reduce((sum, v) => sum + v, 0);
+}
+
+// ---------------------------------------------------------------------------
 // Excel row mapping (PRD §4.1 option 3 — Import Excel File)
 // ---------------------------------------------------------------------------
 
@@ -339,6 +453,8 @@ const HEADER_MAP: Record<string, string> = {
   profession: 'profession', visa: 'profession', visatype: 'profession',
   branch: 'branch', classname: 'class', class: 'class',
   iloe: 'iloe', whi: 'whi',
+  icpfee: 'icp_fee', icp: 'icp_fee',
+  fines: 'fines', fine: 'fines',
   icpid: 'icp_id', icpidnumber: 'icp_id',
   totalexpenses: 'total_expenses', expenses: 'total_expenses', totalexpense: 'total_expenses',
 };

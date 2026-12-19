@@ -1387,7 +1387,10 @@ export const prodApi = {
         appointment_date: input.appointment_date ?? null,
         iloe: input.iloe ?? null,
         whi: input.whi ?? null,
+        icp_fee: input.icp_fee ?? null,
+        fines: input.fines ?? null,
         icp_id: input.icp_id ?? null,
+        // ignored server-side — the RPC computes ILOE + WHI + ICP fee + FINES
         total_expenses: input.total_expenses ?? null,
         expected_updated_at: input.expected_updated_at ?? null,
       },

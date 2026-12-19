@@ -1,19 +1,21 @@
 'use client';
 
 // ============================================================================
-// PULSE Workforce OS — ICP hourly expiry alert modal (Legal / Documentation)
+// PULSE Workforce OS — ICP hourly expiry alert modal (universal)
 // ----------------------------------------------------------------------------
-// The BIG on-screen expiry notification requested for the ICP sheet:
+// The BIG on-screen expiry notification, mounted ONCE at the app-shell level
+// by icp-global-alert.tsx so it flashes on ANY page (not only Legal /
+// Documentation) for every account with Legal / Documentation access:
 //   • while unresolved records are EXPIRED or inside the 5-day alert window
 //     (PRD §7.1 eligibility + overdue rows), a large modal flashes on screen
 //     every hour;
-//   • each row has a "Go to record" button that jumps to the owning company
-//     sheet and opens the record's file;
+//   • each row has a "Go to record" button that deep-links to the owning
+//     company sheet and opens the record's file;
 //   • "Remind me tomorrow" snoozes the modal until the NEXT calendar day —
 //     it is not shown again today;
 //   • the close (X) at the top only dismisses it until the next hour;
 //   • the snooze / next-popup times persist in localStorage, so refreshing
-//     or navigating away and back respects them.
+//     or navigating anywhere respects them.
 // ============================================================================
 
 import { CalendarClock, Clock, TriangleAlert } from 'lucide-react';

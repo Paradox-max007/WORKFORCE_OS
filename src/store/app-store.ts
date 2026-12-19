@@ -121,6 +121,10 @@ interface AppStore {
   /** Site whose Timesheets / Time Cards page is open (deep link from the
    *  Sites page "Timesheet / Time Cards" button on each site card). */
   selectedSiteId: string | null;
+  /** Deep link for the ICP expiry sheet — set by the GLOBAL expiry alert's
+   *  "Go to record" button (it can fire from any page): opens Legal /
+   *  Documentation with that record's file open. Consumed once by the sheet. */
+  icpFocusRecordId: string | null;
   navigateTo: (view: AppView) => void;
   navigateToNotifications: (tab?: 'requests' | 'warnings' | 'fines' | 'letters') => void;
   navigateToEmployees: (filter?: string) => void;
@@ -159,6 +163,11 @@ interface AppStore {
   /** Site Timesheets / Time Cards page — opens the monthly document archive
    *  of one site (time card PDF + timesheet XLSX/PDF per month). */
   navigateToSiteTimesheets: (siteId: string) => void;
+  /** Legal / Documentation deep link — opens the ICP sheet with the given
+   *  record's file open (the global hourly expiry alert's "Go to record"). */
+  navigateToIcpRecord: (recordId: string) => void;
+  /** Clear the pending ICP deep link (one-shot consumption). */
+  clearIcpFocusRecord: () => void;
   setSidebarOpen: (open: boolean) => void;
   consumeEmployeeFilter: () => string;
 }
@@ -182,6 +191,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   notificationsTab: 'requests' as const,
   advanceBookFocus: null,
   selectedSiteId: null,
+  icpFocusRecordId: null,
   navigateTo: (view) => set(
     // plain sidebar navigation to the hub always opens the default Requests
     // tab — only the deep links (navigateToNotifications) preselect a tab
@@ -209,6 +219,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ currentView: 'advance_book', advanceBookFocus: focus }),
   navigateToSiteTimesheets: (siteId) =>
     set({ currentView: 'site_timesheets', selectedSiteId: siteId }),
+  navigateToIcpRecord: (recordId) =>
+    set({ currentView: 'legal_docs', icpFocusRecordId: recordId }),
+  clearIcpFocusRecord: () => set({ icpFocusRecordId: null }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   consumeEmployeeFilter: () => {
     const f = get().employeeFilter;

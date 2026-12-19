@@ -3,12 +3,27 @@
 // ============================================================================
 // PULSE Workforce OS — ICP record dialog (add / edit / view)
 // ----------------------------------------------------------------------------
-// Add Manually + full-record edit + the read-only VIEW with the appointment
-// history (PRD §6.3) and the change audit (PRD §9.1 icp_tracking_history).
+// Add Manually + full-record edit + the read-only VIEW with:
+//   • the appointment history (PRD §6.3);
+//   • the change audit (PRD §9.1 icp_tracking_history) COLLAPSIBLE — only the
+//     LATEST entry shows, one click expands the full history;
+//   • the worker's DOCUMENT FILE — medical fitness, visa, passport, labour
+//     card (work permit), contract and ID card (Emirates ID) live in the SAME
+//     encrypted vault the employee profile uses (employee-documents bucket +
+//     document_vault_key, AES-256-GCM in the browser), so both pages read and
+//     write the very same files:
+//       - VIEW: dedicated Preview button (in-app PDF / image viewer) and
+//         Download saved as "<Document> — <Worker name>.<ext>";
+//       - EDIT: Upload / Replace slots written straight into the shared vault
+//         as soon as the record is linked to an employee.
 // ============================================================================
 
-import { CalendarClock, History, Loader2, Pencil, Trash2, UserCheck } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  CalendarClock, ChevronDown, ChevronUp, Download, Eye, FileSignature, HardHat,
+  HeartPulse, History, IdCard, Loader2, Paperclip, Pencil, Plane, Stamp, Trash2,
+  Upload, UserCheck, type LucideIcon,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -18,7 +33,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmployeeCombobox } from '@/components/shared/employee-combobox';
+import { EmployeeDocViewer } from '@/components/employees/employee-doc-viewer';
 import { dataApi } from '@/lib/data';
+import {
+  downloadEmployeeDoc, EMPLOYEE_DOC_ACCEPT, employeeDocUrl, listEmployeeDocs,
+  uploadEmployeeDoc, type EmployeeDoc, type EmployeeDocKind,
+} from '@/lib/files/employee-docs';
 import { icpTotal, ICP_TRACKING_STATUSES } from '@/lib/icp';
 import { fmtDate, fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -32,6 +52,42 @@ const APPT_CHIP: Record<IcpAppointment['status'], string> = {
   cancelled: 'border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400',
   completed: 'border-emerald-600/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
 };
+
+// ---------------------------------------------------------------------------
+// Worker documents — same vault as the employee profile
+// ---------------------------------------------------------------------------
+/** sheet wording for the six vault slots */
+const WORKER_DOC_LABEL: Record<EmployeeDocKind, string> = {
+  passport: 'Passport',
+  visa: 'Visa',
+  emirates_id: 'ID Card (Emirates ID)',
+  contract: 'Contract',
+  work_permit: 'Labour Card (Work Permit)',
+  medical_fitness: 'Medical Fitness',
+};
+
+const WORKER_DOC_ORDER: EmployeeDocKind[] = [
+  'passport', 'visa', 'emirates_id', 'contract', 'work_permit', 'medical_fitness',
+];
+
+const WORKER_DOC_META: Record<EmployeeDocKind, { icon: LucideIcon; cls: string }> = {
+  passport: { icon: Plane, cls: 'bg-sky-500/10 text-sky-500' },
+  visa: { icon: Stamp, cls: 'bg-amber-500/10 text-amber-500' },
+  emirates_id: { icon: IdCard, cls: 'bg-violet-500/10 text-violet-500' },
+  contract: { icon: FileSignature, cls: 'bg-emerald-500/10 text-emerald-500' },
+  work_permit: { icon: HardHat, cls: 'bg-cyan-500/10 text-cyan-500' },
+  medical_fitness: { icon: HeartPulse, cls: 'bg-rose-500/10 text-rose-500' },
+};
+
+function fmtDocSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** strip characters a file name must not contain */
+const sanitizeFilePart = (s: string): string => s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 interface FormState {
   company_id: string;
@@ -80,9 +136,19 @@ export function IcpRecordDialog({
   const [saving, setSaving] = useState(false);
   const [appointments, setAppointments] = useState<IcpAppointment[]>([]);
   const [history, setHistory] = useState<IcpHistoryEntry[]>([]);
+  /** audit section collapsed by default — the latest entry + "show all" */
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  // ---- worker documents (shared encrypted vault) ----
+  const [docs, setDocs] = useState<EmployeeDoc[] | null>(null);
+  const [docBusyKind, setDocBusyKind] = useState<EmployeeDocKind | null>(null);
+  const [docPreview, setDocPreview] = useState<{ name: string; ext: string; url: string } | null>(null);
+
+  const isView = mode === 'view';
+  const workerName = ((isView ? record?.employee_name : form.employee_name) ?? '').trim() || 'Worker';
 
   useEffect(() => {
     if (!open) return;
+    setShowAllHistory(false);
     if (record) {
       setForm({
         company_id: record.company_id,
@@ -118,6 +184,28 @@ export function IcpRecordDialog({
     dataApi.listIcpHistory(record.id).then(setHistory).catch(() => undefined);
   }, [open, mode, record]);
 
+  // worker documents — reload when the linked employee changes (view: the
+  // record's link; edit: the combobox selection). Same vault as the profile,
+  // so a document uploaded on either page shows up on both.
+  useEffect(() => {
+    if (!open) { setDocs(null); return; }
+    const empId = mode === 'view' ? record?.employee_id ?? null : form.employee_id || null;
+    if (!empId) { setDocs([]); return; }
+    let cancelled = false;
+    setDocs(null);
+    listEmployeeDocs(empId)
+      .then((list) => { if (!cancelled) setDocs(list); })
+      .catch(() => { if (!cancelled) setDocs([]); });
+    return () => { cancelled = true; };
+  }, [open, mode, record, form.employee_id]);
+
+  // closing the record dialog also closes an open document preview
+  useEffect(() => {
+    if (open || !docPreview) return;
+    URL.revokeObjectURL(docPreview.url);
+    setDocPreview(null);
+  }, [open, docPreview]);
+
   const set = (k: keyof FormState, v: string | null) => setForm((f) => ({ ...f, [k]: v ?? '' }));
 
   const feeValue = (v: string): number | null => (v === '' || Number.isNaN(Number(v)) ? null : Number(v));
@@ -127,6 +215,61 @@ export function IcpRecordDialog({
     icp_fee: feeValue(form.icp_fee),
     fines: feeValue(form.fines),
   });
+
+  // ---- worker document actions (decrypt in memory only — like the profile) ----
+  const closeDocPreview = () => {
+    if (docPreview) URL.revokeObjectURL(docPreview.url);
+    setDocPreview(null);
+  };
+
+  const openDoc = async (doc: EmployeeDoc): Promise<void> => {
+    setDocBusyKind(doc.kind);
+    try {
+      const { url } = await employeeDocUrl(doc);
+      setDocPreview({ name: `${WORKER_DOC_LABEL[doc.kind]} — ${workerName}`, ext: doc.ext, url });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'The document could not be opened.');
+    } finally {
+      setDocBusyKind(null);
+    }
+  };
+
+  const downloadDoc = async (doc: EmployeeDoc): Promise<void> => {
+    setDocBusyKind(doc.kind);
+    try {
+      const blob = await downloadEmployeeDoc(doc);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${WORKER_DOC_LABEL[doc.kind]} — ${sanitizeFilePart(workerName)}.${doc.ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      toast.success('Document downloaded', { description: `${WORKER_DOC_LABEL[doc.kind]} — ${workerName}` });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Download failed.');
+    } finally {
+      setDocBusyKind(null);
+    }
+  };
+
+  const pickDoc = async (kind: EmployeeDocKind, file: File): Promise<void> => {
+    const empId = form.employee_id;
+    if (!empId) { toast.error('Link an employee first — documents belong to the worker.'); return; }
+    setDocBusyKind(kind);
+    try {
+      await uploadEmployeeDoc(empId, kind, file);
+      setDocs(await listEmployeeDocs(empId));
+      toast.success(`${WORKER_DOC_LABEL[kind]} uploaded`, {
+        description: 'Encrypted into the shared worker vault — visible here and on the employee profile.',
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'The upload failed.');
+    } finally {
+      setDocBusyKind(null);
+    }
+  };
 
   const save = async () => {
     if (saving) return;
@@ -175,10 +318,10 @@ export function IcpRecordDialog({
     }
   };
 
-  const isView = mode === 'view';
+  const docsEmployeeId = isView ? record?.employee_id ?? null : form.employee_id || null;
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) { closeDocPreview(); onClose(); } }}>
       <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -187,7 +330,7 @@ export function IcpRecordDialog({
           </DialogTitle>
           <DialogDescription>
             {isView
-              ? `UID ${record?.unified_number || '—'} · ${record?.company_name ?? ''} — full file with appointment and change history.`
+              ? `UID ${record?.unified_number || '—'} · ${record?.company_name ?? ''} — full file with documents, appointment and change history.`
               : 'A new row for the ICP expiry tracking sheet. The alert date (actual expiry − 5 days) is calculated automatically.'}
           </DialogDescription>
         </DialogHeader>
@@ -217,6 +360,17 @@ export function IcpRecordDialog({
               <Detail label="Completed" value={record.completed_at ? fmtDateTime(record.completed_at) : '—'} />
             </div>
 
+            {/* ---- worker documents (shared encrypted vault) ---- */}
+            <WorkerDocsSection
+              employeeId={docsEmployeeId}
+              workerName={workerName}
+              docs={docs}
+              busyKind={docBusyKind}
+              editable={false}
+              onPreview={(d) => void openDoc(d)}
+              onDownload={(d) => void downloadDoc(d)}
+            />
+
             <div>
               <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <CalendarClock size={12} /> Appointment history (append-only)
@@ -238,15 +392,29 @@ export function IcpRecordDialog({
               )}
             </div>
 
+            {/* ---- change audit — COLLAPSIBLE: latest first, expand for all ---- */}
             <div>
-              <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <History size={12} /> Change history (audit)
-              </p>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <History size={12} /> Change history (audit)
+                </p>
+                {history.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHistory((v) => !v)}
+                    className="flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-brand transition-colors hover:bg-brand/10"
+                  >
+                    {showAllHistory
+                      ? <><ChevronUp size={12} /> Show less</>
+                      : <><ChevronDown size={12} /> Show all {history.length}</>}
+                  </button>
+                )}
+              </div>
               {history.length === 0 ? (
                 <p className="rounded-lg border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">No changes recorded yet.</p>
               ) : (
-                <div className="max-h-44 space-y-1 overflow-y-auto">
-                  {history.map((h) => (
+                <div className={cn('space-y-1', showAllHistory && 'max-h-44 overflow-y-auto')}>
+                  {(showAllHistory ? history : history.slice(0, 1)).map((h) => (
                     <p key={h.id} className="rounded-lg border bg-muted/30 px-3 py-1.5 text-[11px]">
                       <span className="text-muted-foreground">{fmtDateTime(h.changed_at)} · {h.changed_by_name ?? '—'} — </span>
                       {h.summary}
@@ -354,6 +522,18 @@ export function IcpRecordDialog({
                 Appointment Taken requires a mandatory appointment date (PRD §6.2).
               </p>
             )}
+
+            {/* ---- worker documents — upload / replace into the shared vault ---- */}
+            <WorkerDocsSection
+              employeeId={docsEmployeeId}
+              workerName={workerName}
+              docs={docs}
+              busyKind={docBusyKind}
+              editable
+              onPreview={(d) => void openDoc(d)}
+              onDownload={(d) => void downloadDoc(d)}
+              onPick={(kind, file) => void pickDoc(kind, file)}
+            />
           </div>
         )}
 
@@ -363,11 +543,11 @@ export function IcpRecordDialog({
               <Button variant="ghost" className="gap-1.5 text-rose-500 hover:text-rose-600" onClick={() => onDelete(record)}>
                 <Trash2 size={14} /> Delete
               </Button>
-              <Button className="gap-1.5" onClick={onClose}>Close</Button>
+              <Button className="gap-1.5" onClick={() => { closeDocPreview(); onClose(); }}>Close</Button>
             </>
           ) : (
             <>
-              <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+              <Button variant="outline" onClick={() => { closeDocPreview(); onClose(); }} disabled={saving}>Cancel</Button>
               <Button className="gap-1.5" onClick={() => void save()} disabled={saving}>
                 {saving && <Loader2 size={14} className="animate-spin" />}
                 {mode === 'edit' ? 'Save Changes' : 'Add to Sheet'}
@@ -376,7 +556,157 @@ export function IcpRecordDialog({
           )}
         </DialogFooter>
       </DialogContent>
+
+      {/* decrypted document preview (PDF zoom viewer / image lightbox) */}
+      {docPreview && (
+        <EmployeeDocViewer
+          name={docPreview.name}
+          ext={docPreview.ext}
+          url={docPreview.url}
+          onClose={closeDocPreview}
+        />
+      )}
     </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Worker documents section — the six vault slots shared with the employee
+// profile. View mode: preview + download. Edit mode: upload / replace too.
+// ---------------------------------------------------------------------------
+function WorkerDocsSection({
+  employeeId, workerName, docs, busyKind, editable, onPreview, onDownload, onPick,
+}: {
+  employeeId: string | null;
+  workerName: string;
+  docs: EmployeeDoc[] | null;
+  busyKind: EmployeeDocKind | null;
+  editable: boolean;
+  onPreview: (doc: EmployeeDoc) => void;
+  onDownload: (doc: EmployeeDoc) => void;
+  onPick?: (kind: EmployeeDocKind, file: File) => void;
+}) {
+  return (
+    <div>
+      <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <Paperclip size={12} /> Documents — worker file
+      </p>
+      {!employeeId ? (
+        <p className="rounded-lg border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
+          This record is not linked to an employee yet — link one{editable ? ' in the form above' : ' via Edit'} to attach
+          the worker&rsquo;s documents. The files are shared with the employee profile.
+        </p>
+      ) : docs === null ? (
+        <p className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
+          <Loader2 size={13} className="animate-spin" /> Loading the worker&rsquo;s documents…
+        </p>
+      ) : (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {WORKER_DOC_ORDER.map((kind) => (
+            <WorkerDocSlot
+              key={kind}
+              kind={kind}
+              label={WORKER_DOC_LABEL[kind]}
+              doc={docs.find((d) => d.kind === kind)}
+              busy={busyKind === kind}
+              editable={editable}
+              onPreview={onPreview}
+              onDownload={onDownload}
+              onPick={onPick}
+            />
+          ))}
+        </div>
+      )}
+      <p className="mt-1.5 text-[10.5px] leading-tight text-muted-foreground">
+        Same encrypted vault as the employee profile (AES-256, private bucket){workerName ? ` — ${workerName}` : ''}:
+        uploads and replacements on either page appear on both instantly.
+      </p>
+    </div>
+  );
+}
+
+function WorkerDocSlot({
+  kind, label, doc, busy, editable, onPreview, onDownload, onPick,
+}: {
+  kind: EmployeeDocKind;
+  label: string;
+  doc: EmployeeDoc | undefined;
+  busy: boolean;
+  editable: boolean;
+  onPreview: (doc: EmployeeDoc) => void;
+  onDownload: (doc: EmployeeDoc) => void;
+  onPick?: (kind: EmployeeDocKind, file: File) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const meta = WORKER_DOC_META[kind];
+  const Icon = meta.icon;
+
+  return (
+    <div
+      className={cn(
+        'flex flex-col gap-2 rounded-lg border p-2.5',
+        doc ? 'border-border bg-background/40' : 'border-dashed border-border/70',
+      )}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept={EMPLOYEE_DOC_ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = ''; // allow re-picking the same file
+          if (f && onPick) onPick(kind, f);
+        }}
+      />
+      <div className="flex items-center gap-2.5">
+        <div className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', meta.cls)}>
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Icon size={15} />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold">{label}</p>
+          <p className="truncate text-[10.5px] text-muted-foreground">
+            {doc
+              ? `${doc.ext.toUpperCase()} · ${fmtDocSize(doc.size) || 'encrypted'}${doc.updatedAt ? ` · uploaded ${doc.updatedAt.slice(0, 10)}` : ''}`
+              : 'Not uploaded'}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {editable && onPick && (
+          <Button
+            type="button" variant="outline" size="sm"
+            className="h-7 gap-1 px-2 text-[11px]"
+            onClick={() => inputRef.current?.click()}
+            disabled={busy}
+          >
+            <Upload size={12} /> {doc ? 'Replace' : 'Upload'}
+          </Button>
+        )}
+        {doc && (
+          <>
+            <Button
+              type="button" variant="outline" size="sm"
+              className="h-7 gap-1 px-2 text-[11px]"
+              onClick={() => onPreview(doc)}
+              disabled={busy}
+              aria-label={`Preview the ${label} of this worker`}
+            >
+              <Eye size={12} /> Preview
+            </Button>
+            <Button
+              type="button" variant="outline" size="sm"
+              className="h-7 gap-1 px-2 text-[11px]"
+              onClick={() => onDownload(doc)}
+              disabled={busy}
+              aria-label={`Download the ${label} of this worker`}
+            >
+              <Download size={12} /> Download
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 

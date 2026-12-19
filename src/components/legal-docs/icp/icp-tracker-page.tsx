@@ -22,11 +22,11 @@
 //     appointment requires a date — the mandatory-date dialog stamps the
 //     booker + time and stops the hourly reminders);
 //   • exports: Excel (Unicode-safe incl. Arabic) + landscape PDF;
-//   • the hourly expiry ALERT MODAL flashes a big on-screen reminder every
-//     hour while unresolved expired / ≤5-day records exist — each row has a
-//     "Go to record" button, "Remind me tomorrow" snoozes to the next day
-//     and the X only dismisses until the next hour;
-//   • the hourly notification engine ticks on mount + every 5 minutes
+//   • the hourly expiry ALERT is a UNIVERSAL pop-up mounted in the app shell
+//     (icp-global-alert.tsx) — it flashes on ANY page for accounts with
+//     Legal / Documentation access, and its "Go to record" button deep-links
+//     here through the app store's icpFocusRecordId (consumed below, one-shot).
+//     The notification engine itself ticks from the same global host
 //     (idempotent per record × recipient × hour — PRD §7).
 // ============================================================================
 
@@ -64,11 +64,11 @@ import {
 } from '@/lib/icp';
 import { fmtDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { useAppStore } from '@/store/app-store';
 import { useRealtimeVersion } from '@/store/realtime';
 import type {
   Branch, Company, EmployeeVM, IcpRecordInput, IcpTrackingRecord, IcpTrackingStatus,
 } from '@/lib/types';
-import { IcpExpiryAlertModal } from './icp-expiry-alert-modal';
 import { IcpImportDialog } from './icp-import-dialog';
 import { IcpRecordDialog } from './icp-record-dialog';
 
@@ -208,13 +208,20 @@ export function IcpTrackerPage() {
     return () => { cancelled = true; };
   }, [version]);
 
-  // ---- hourly notification tick (idempotent; demo runs it client-side) ----
+  // ---- deep link from the GLOBAL expiry alert ("Go to record" — can fire
+  //      from any page): jump to the owning company sheet with the record's
+  //      file open. One-shot: the id is cleared as soon as it is consumed. ----
+  const icpFocusRecordId = useAppStore((s) => s.icpFocusRecordId);
   useEffect(() => {
-    const tick = () => { void dataApi.processIcpNotifications().catch(() => undefined); };
-    tick();
-    const iv = setInterval(tick, 5 * 60 * 1000);
-    return () => clearInterval(iv);
-  }, []);
+    if (!icpFocusRecordId || !records) return;
+    useAppStore.getState().clearIcpFocusRecord();
+    const rec = records.find((r) => r.id === icpFocusRecordId);
+    if (!rec) return; // deleted since the alert — nothing to open
+    setSearch('');
+    setView('all');
+    setSheetId(rec.company_id);
+    setViewing(rec);
+  }, [icpFocusRecordId, records]);
 
   // ---- persisted column chrome ----------------------------------------------
   useEffect(() => {
@@ -1217,18 +1224,6 @@ export function IcpTrackerPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* ---- hourly expiry alert modal (flashes every hour) ---- */}
-      <IcpExpiryAlertModal
-        records={records ?? []}
-        onOpenRecord={(rec) => {
-          // jump to the owning company sheet with the record's file open
-          setSearch('');
-          setView('all');
-          setSheetId(rec.company_id);
-          setViewing(rec);
-        }}
-      />
 
       {isDemoMode && (
         <p className="px-1 text-[11px] text-muted-foreground/70">

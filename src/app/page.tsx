@@ -21,6 +21,7 @@ import { EmployeeFormPage } from '@/components/employees/employee-form-page';
 import { EmployeePage } from '@/components/employees/employee-page';
 import { AppHeader } from '@/components/layout/app-header';
 import { AppSidebar } from '@/components/layout/app-sidebar';
+import { IcpGlobalAlert } from '@/components/legal-docs/icp/icp-global-alert';
 import { LegalDocsPage } from '@/components/legal-docs/legal-docs-page';
 import { MedicineRegistryPage } from '@/components/medicine/medicine-registry-page';
 import { BranchesPage } from '@/components/branches/branches-page';
@@ -228,6 +229,9 @@ export default function Home() {
       <MainLayout />
       {/* floating AI assistant — renders itself only while the org enabled it */}
       <AiChatWidget />
+      {/* universal ICP expiry alert — flashes hourly on ANY page for accounts
+          with Legal / Documentation access (see icp-global-alert.tsx) */}
+      <IcpGlobalAlert />
     </>
   );
 }

@@ -29,6 +29,8 @@
 // ============================================================================
 
 import { dataApi } from '@/lib/data';
+import { MENUS, menuAllows, permissionLabel } from '@/lib/menus';
+import type { AppView } from '@/store/app-store';
 import type {
   BranchWithCount, EmployeeVM, MenuPermissionMap, PayrollEmployeeVM, Profile, Role,
   SalarySheetReport, SiteWithCount,
@@ -66,6 +68,17 @@ export interface AiScope {
   /** a salary-sheet report narrowed to the scope (employees + recomputed
    *  totals + in-scope site groups) — untouched when unrestricted */
   scopeSalaryReport: (report: SalarySheetReport | null) => SalarySheetReport | null;
+  // ---- MENU permissions (what the viewer may open in the sidebar) ----
+  /** the viewer's effective menu permission rows (null = super admin) */
+  menuPermissions: MenuPermissionMap | null;
+  /** effective access to a sidebar menu — super admins: every menu; normal
+   *  admins: the permission row, falling back to the menu's defaultOn */
+  menuAccess: (menuId: AppView) => boolean;
+  /** labels of the permission-managed menus the viewer CAN use */
+  allowedMenuLabels: string[];
+  /** labels of the permission-managed menus the viewer CANNOT use — Pebby
+   *  must refuse questions about these modules */
+  deniedMenuLabels: string[];
 }
 
 /** Raw inputs for buildAiScope (pure — testable without a browser session). */
@@ -83,6 +96,8 @@ export interface AiScopeInput {
   employees: EmployeeVM[];
   /** the full cancelled roster (unfiltered) */
   cancelledEmployees: EmployeeVM[];
+  /** the viewer's effective menu permission rows (null for super admins) */
+  menuPermissions: MenuPermissionMap | null;
 }
 
 /** Pure scope builder — resolves the effective site / employee sets and the
@@ -91,7 +106,7 @@ export interface AiScopeInput {
 export function buildAiScope(input: AiScopeInput): AiScope {
   const {
     viewerName, viewerRole, unrestricted, branches, allSites,
-    assignedSiteIds, employees, cancelledEmployees,
+    assignedSiteIds, employees, cancelledEmployees, menuPermissions,
   } = input;
 
   // EFFECTIVE site scope: sites of GRANTED branches + direct assignments.
@@ -171,6 +186,14 @@ export function buildAiScope(input: AiScopeInput): AiScope {
     return { ...report, employees: rows, totals, sites: siteGroups };
   };
 
+  // ---- MENU access — the same gate the sidebar uses (super admins see
+  // everything; normal admins follow their permission rows / defaults) ----
+  const menuAccess = (id: AppView): boolean =>
+    viewerRole === 'super_admin' ? true : menuAllows(menuPermissions, id);
+  const managedMenus = MENUS.filter((m) => m.managed);
+  const allowedMenuLabels = managedMenus.filter((m) => menuAccess(m.id)).map((m) => m.label);
+  const deniedMenuLabels = managedMenus.filter((m) => !menuAccess(m.id)).map((m) => permissionLabel(m.id));
+
   return {
     viewerName,
     viewerRole,
@@ -189,6 +212,10 @@ export function buildAiScope(input: AiScopeInput): AiScope {
     employeeByCodeInScope,
     siteNameInScope,
     scopeSalaryReport,
+    menuPermissions,
+    menuAccess,
+    allowedMenuLabels,
+    deniedMenuLabels,
   };
 }
 
@@ -230,6 +257,9 @@ export async function resolveAiScope(
     assignedSiteIds: new Set(assigned),
     employees,
     cancelledEmployees,
+    // super admins carry no permission rows (menuAccess short-circuits to
+    // true for them); normal admins keep their effective map
+    menuPermissions: isSuperAdmin ? null : menuPermissions,
   });
 }
 

@@ -216,9 +216,9 @@ export function IcpRecordDetailsPage({
       </div>
 
       {/* ---- record grid ---- */}
-      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3.5 text-xs sm:grid-cols-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-x-8 gap-y-3.5 rounded-xl border bg-muted/30 p-5 text-sm sm:grid-cols-3 lg:grid-cols-4">
         <Detail label="Worker" value={record.employee_name} />
-        <Detail label="Arabic name" value={record.arabic_name ?? '—'} rtl />
+        <Detail label="Arabic name" value={record.arabic_name ?? '—'} />
         <Detail label="UID" value={record.unified_number || '—'} mono />
         <Detail label="Profession" value={record.profession ?? '—'} />
         <Detail label="Nationality" value={record.nationality ?? '—'} />
@@ -355,11 +355,12 @@ export function IcpRecordDetailsPage({
   );
 }
 
-function Detail({ label, value, mono, rtl }: { label: string; value: string; mono?: boolean; rtl?: boolean }) {
+function Detail({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div>
-      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p dir={rtl ? 'rtl' : undefined} className={cn('truncate text-xs font-medium', mono && 'font-mono')}>{value}</p>
+    <div className="min-w-0">
+      <p className="text-[10.5px] uppercase tracking-wide text-muted-foreground">{label}</p>
+      {/* left-aligned for EVERY value (Arabic included) so the grid lines up */}
+      <p className={cn('truncate text-sm font-medium', mono && 'font-mono')}>{value}</p>
     </div>
   );
 }

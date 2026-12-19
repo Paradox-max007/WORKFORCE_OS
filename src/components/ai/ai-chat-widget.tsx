@@ -63,7 +63,7 @@ import {
   parseAiQueryDirective, runAiQuery, type AiQuerySpec,
 } from '@/lib/ai/query-engine';
 import type { Attendance, EmployeeVM, SalarySheetReport } from '@/lib/types';
-import { useAppStore } from '@/store/app-store';
+import { useAppStore, type AppView } from '@/store/app-store';
 import { useAuthStore } from '@/store/auth-store';
 import { useSettingsStore } from '@/store/settings-store';
 import { cn } from '@/lib/utils';
@@ -438,6 +438,19 @@ export function AiChatWidget() {
    *  every path is limited to the viewer's access scope, so a branch admin's
    *  lookup can never pull another branch's records. */
   const runLookup = async (dir: LookupDirective, scope: AiScope): Promise<string> => {
+    // ---- menu-permission gate: a lookup may only touch modules the viewer
+    // can actually open in the sidebar (mirrors the query engine's guard)
+    const lookupMenu: Partial<Record<LookupDirective['kind'], AppView>> = {
+      employees: 'employees',
+      'site-docs': 'sites',
+      'doc-content': 'sites',
+      attendance: 'attendance',
+      salary: 'salary_sheet',
+    };
+    const neededMenu = lookupMenu[dir.kind];
+    if (neededMenu && !scope.menuAccess(neededMenu)) {
+      return 'DATABASE LOOKUP ERROR — that record belongs to a module this viewer has NO menu permission for. Do NOT retry and do NOT answer with its data: tell the user they do not have access to that module and that a super admin can grant it (Admin Management > Manage Permissions).';
+    }
     if (dir.kind === 'employees') {
       const wanted = new Set(dir.codes ?? []);
       const matched = [...scope.employees, ...scope.cancelledEmployees]
@@ -688,10 +701,11 @@ export function AiChatWidget() {
                     <p className="text-sm font-semibold">Hi, I&apos;m {BOT_NAME} — Smart Assistant</p>
                     <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                       I search the {settings.project_name} database on every question — employees,
-                      attendance, payroll, advances, cancellations, site documents
-                      (timesheets &amp; time cards) and more — I can even read INSIDE the uploaded
+                      attendance, payroll, advances, cancellations, ICP &amp; legal tracking,
+                      site documents (timesheets &amp; time cards) and more — I can even read INSIDE the uploaded
                       timesheets and PDFs, and I can run complex queries. Multi-record
                       answers render as scrollable tables. For anything else, I research the web.
+                      I answer strictly within your menus and branch access.
                     </p>
                     {/* this viewer's own access — Pebby answers inside it */}
                     {accessLine && (

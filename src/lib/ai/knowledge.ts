@@ -26,6 +26,7 @@
 import { dataApi } from '@/lib/data';
 import { queryableTablesDoc } from '@/lib/ai/query-engine';
 import { describeScope, type AiScope } from '@/lib/ai/scope';
+import type { AppView } from '@/store/app-store';
 import {
   listAllSiteDocSummaries,
   listSiteDocs,
@@ -33,7 +34,7 @@ import {
   type SiteDocSummary,
 } from '@/lib/files/site-docs';
 import type {
-  AdminAccess, Attendance, CampWithCount, EmployeeVM, LeaveRequestVM, Notification, SalarySheetReport,
+  AdminAccess, Attendance, CampWithCount, EmployeeVM, IcpTrackingRecord, LeaveRequestVM, Notification, SalarySheetReport,
   SiteSettings, UniformEntry, WarningVM, FineVM, CancellationRequestVM,
 } from '@/lib/types';
 
@@ -68,6 +69,7 @@ MODULES
   • Advance Book — advance ledger: given date, amount, cut month/year, cleared/due status, source (manual / time-card carryover).
   • Trade/Ded Management — trades with hourly rates per role (standard/team leader/supervisor) and experience tier; the absent-deduction rule (first N absences free, AED X per absence after).
 - Uniform Registry: uniform tokens & renewals per employee.
+- Legal/Documentation: ICP expiry management — per-company ICP tracking sheets (worker, UID, ICP status, actual expiry, alert date = expiry − 5 calendar days, appointment workflow, ILOE / WHI / ICP fee / fines with TOTAL always computed as their sum), the shared worker document vault and a universal hourly expiry pop-up.
 - Leave Requests: casual/annual/sick/other with approval flow.
 - Notifications: request/warning/fine alerts.
 - Admin Management: accounts, roles (super_admin/admin), per-menu permissions, branch supervision and direct site access. The snapshot below carries each admin's EXACT grants — effective menu permissions, supervised branches, directly assigned sites (super admins: everything).
@@ -107,7 +109,7 @@ export async function buildAiKnowledgeBase(scope: AiScope): Promise<AiKnowledgeB
   const [
     leaveRequests, cancellationRequests, uniforms, companies, cardTypes, warnings, fines,
     notifications, attendance, salarySheet, advanceBook, deductionSettings, camps, trades,
-    adminAccess,
+    adminAccess, icpRecords,
   ] = await Promise.allSettled([
     dataApi.listLeaveRequests(),
     dataApi.listCancellationRequests(),
@@ -126,6 +128,9 @@ export async function buildAiKnowledgeBase(scope: AiScope): Promise<AiKnowledgeB
     // the admin directory (emails + grants of every account) stays with
     // unrestricted viewers — super admin / All-Branches grant only
     scope.unrestricted ? dataApi.listAdminAccess() : Promise.resolve([] as AdminAccess[]),
+    // the ICP tracking sheets (Legal / Documentation) — only fetched for
+    // viewers with that menu permission
+    scope.menuAccess('legal_docs') ? dataApi.listIcpRecords() : Promise.resolve([] as IcpTrackingRecord[]),
   ]);
 
   const val = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
@@ -212,6 +217,7 @@ export async function buildAiKnowledgeBase(scope: AiScope): Promise<AiKnowledgeB
     advance_book: advanceReport,
     deduction_settings: val(deductionSettings, null),
     site_documents: siteDocs,
+    icp_tracking: val(icpRecords, [] as IcpTrackingRecord[]),
   };
 
   const counts: Record<string, number> = Object.fromEntries(
@@ -382,6 +388,9 @@ interface SnapshotInput {
   advanceBook: { records: { full_name: string; employee_code: string; amount: number; given_date: string; cut_year: number; cut_month: number; note: string | null; cleared: boolean; overdue: boolean; from_time_card?: boolean }[]; totals: { due_count: number; due_amount: number; overdue_count: number; overdue_amount: number; cleared_count: number; cleared_amount: number } } | null;
   deductionSettings: { absent_free_days: number; absent_deduction_amount: number; updated_by_name: string | null } | null;
   siteDocuments: SiteDocSummary[];
+  /** ICP tracking records (Legal / Documentation) — only populated for
+   *  viewers with the legal_docs menu permission */
+  icpRecords: IcpTrackingRecord[];
 }
 
 /** Soft ceiling for the snapshot text. The /api/ai proxy accepts messages up
@@ -456,8 +465,45 @@ export function formatSiteDocuments(
 }
 
 
+/** Snapshot section: the ICP tracking sheets (Legal / Documentation). */
+function formatIcpSection(records: IcpTrackingRecord[]): string {
+  if (records.length === 0) {
+    return 'ICP TRACKING (Legal / Documentation — 0 records): the sheets carry no ICP expiry records yet.';
+  }
+  const lines = records.map((r) => {
+    const bits = [r.employee_name, `UID ${r.unified_number}`, r.company_name];
+    if (r.branch_name) bits.push(r.branch_name);
+    if (r.icp_status) bits.push(r.icp_status);
+    if (r.actual_icp_expiry_date) {
+      bits.push(`expires ${fmtDateShort(r.actual_icp_expiry_date)}`);
+      if (r.calculated_expiry_date) bits.push(`alert ${fmtDateShort(r.calculated_expiry_date)}`);
+    } else {
+      bits.push('no expiry date');
+    }
+    bits.push(r.tracking_status.replace(/_/g, ' '));
+    if (r.appointment_date) bits.push(`appt ${fmtDateShort(r.appointment_date)}`);
+    if (r.total_expenses != null) bits.push(`total AED ${r.total_expenses}`);
+    return `- ${bits.join(' · ')}`;
+  });
+  return [
+    `ICP TRACKING (Legal / Documentation — ${records.length} record(s); alert date = actual expiry − 5 calendar days; TOTAL EXPENSES = ILOE + WHI + ICP fee + FINES)`,
+    ...lines,
+  ].join('\n');
+}
+
 function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
   const sections: string[] = [];
+
+  // ---- menu-permission gate: a section of a module the viewer cannot open
+  // is replaced by a one-line marker — denied data never enters the prompt,
+  // so the model cannot leak or speculate about it
+  const gated = (menu: AppView, name: string, build: () => string): void => {
+    sections.push(
+      scope.menuAccess(menu)
+        ? build()
+        : `${name} — not available: the viewer has NO menu permission for this module.`,
+    );
+  };
 
   // admins — the full directory only for unrestricted viewers; a scoped
   // viewer sees their OWN access instead (other admins' emails and grants
@@ -483,30 +529,29 @@ function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
     ].join('\n'));
   }
 
-  sections.push([
+  gated('branches', 'BRANCHES', () => [
     `BRANCHES (${d.branches.length})`,
     ...d.branches.map((b) => `- ${b.name}${b.location ? ` · ${b.location}` : ''} · ${b.is_active ? 'active' : 'inactive'} · ${b.site_count} site(s) · ${b.employee_count} employee(s)`),
   ].join('\n'));
 
-  sections.push([
+  gated('sites', 'SITES', () => [
     `SITES (${d.sites.length})`,
     ...d.sites.map((s) => `- ${s.name}${s.client_name ? ` · client: ${s.client_name}` : ''}${s.project_name ? ` · project: ${s.project_name}` : ''}${s.supervisor ? ` · supervisor: ${s.supervisor}` : ''} · ${s.is_active ? 'active' : 'inactive'} · crew ${s.employee_count}`),
   ].join('\n'));
 
   // uploaded media files per site (Time Cards / Timesheets) — grouped per site
-  sections.push(formatSiteDocumentsGrouped(d.siteDocuments, d.sites));
+  gated('sites', 'SITE DOCUMENTS', () => formatSiteDocumentsGrouped(d.siteDocuments, d.sites));
 
-  sections.push([
+  gated('camps', 'CAMPS', () => [
     `CAMPS (${d.camps.length}${scope.unrestricted ? '' : ' — accommodation of in-scope employees; resident counts are branch-scoped'})`,
     ...d.camps.map((c) => `- ${c.name}${c.location ? ` · ${c.location}` : ''}${c.capacity ? ` · capacity ${c.capacity}` : ''} · ${c.is_active ? 'active' : 'inactive'} · ${c.employee_count} resident(s)`),
   ].join('\n'));
 
   // ---- EMPLOYEE DIRECTORY — the core lookup table, never dropped ----------
-  const dir = [
+  gated('employees', 'EMPLOYEE DIRECTORY', () => [
     `EMPLOYEE DIRECTORY (${d.employees.length} on the roster)`,
     ...d.employees.map((e) => employeeLine(e)),
-  ].join('\n');
-  sections.push(dir);
+  ].join('\n'));
 
   if (d.cancelledEmployees.length > 0) {
     // join with APPROVED cancellation requests so the directory line itself
@@ -515,13 +560,13 @@ function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
     for (const c of d.cancellationRequests) {
       if (c.status === 'approved' && c.reviewed_at) cancelledOn.set(c.employee_code, fmtDateTime(c.reviewed_at));
     }
-    sections.push([
+    gated('employees', 'CANCELLED EMPLOYEES', () => [
       `CANCELLED EMPLOYEES (${d.cancelledEmployees.length} — records kept for reference)`,
       ...d.cancelledEmployees.map((e) => employeeLine(e, cancelledOn.has(e.employee_code) ? ` · cancelled ${cancelledOn.get(e.employee_code)}` : '')),
     ].join('\n'));
   }
 
-  sections.push([
+  gated('trade_management', 'TRADES', () => [
     `TRADES (${d.trades.length})`,
     ...d.trades.map((t) => `- ${t.name} · ${t.is_active ? 'active' : 'inactive'}${t.description ? ` · ${t.description}` : ''}`),
   ].join('\n'));
@@ -533,19 +578,19 @@ function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
     sections.push(`CARD TYPES: ${d.cardTypes.map((c) => c.name).join(', ')}`);
   }
 
-  sections.push([
+  gated('leave_requests', 'LEAVE REQUESTS', () => [
     `LEAVE REQUESTS (${d.leaveRequests.length})`,
     ...d.leaveRequests.map((l) => `- ${l.employee_name} (${l.employee_code}) · ${l.other_type_text || l.leave_type} · ${l.start_date}→${l.end_date} (${l.total_days}d) · ${l.status} · requested ${fmtDateTime(l.created_at)}${l.reviewed_at ? ` · reviewed ${fmtDateTime(l.reviewed_at)}${l.reviewed_by_name ? ` by ${l.reviewed_by_name}` : ''}` : ''}${l.reason ? ` · "${l.reason}"` : ''}`),
   ].join('\n'));
 
   // dates included by design: "when was X cancelled" = reviewed_at of the
   // APPROVED request (requested_at = when it was raised)
-  sections.push([
+  gated('cancellation_requests', 'CANCELLATION REQUESTS', () => [
     `CANCELLATION REQUESTS (${d.cancellationRequests.length})`,
     ...d.cancellationRequests.map((c) => `- ${c.employee_name} (${c.employee_code}) · ${c.status} · requested ${fmtDateTime(c.created_at)}${c.requested_by_name ? ` by ${c.requested_by_name}` : ''}${c.reviewed_at ? ` · reviewed ${fmtDateTime(c.reviewed_at)}${c.reviewed_by_name ? ` by ${c.reviewed_by_name}` : ''}` : ''}${c.reason ? ` · "${c.reason}"` : ''}`),
   ].join('\n'));
 
-  sections.push([
+  gated('uniform_registry', 'UNIFORM ENTRIES', () => [
     `UNIFORM ENTRIES (${d.uniforms.length})`,
     ...d.uniforms.map((u) => {
       const items = Object.values(u.items ?? {});
@@ -553,36 +598,40 @@ function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
     }),
   ].join('\n'));
 
-  sections.push([
+  gated('notifications', 'WARNINGS', () => [
     `WARNINGS (${d.warnings.length})`,
     ...d.warnings.map((w) => `- ${w.employee_name} (${w.employee_code}) · ${w.is_auto_generated ? 'auto' : 'manual'} · "${w.reason}" · by ${w.issued_by_name || '—'} · ${fmtDateTime(w.created_at)}`),
   ].join('\n'));
 
-  sections.push([
+  gated('notifications', 'FINES', () => [
     `FINES (${d.fines.length})`,
     ...d.fines.map((f) => `- ${f.employee_name} (${f.employee_code}) · AED ${f.amount} · "${f.reason}" · by ${f.issued_by_name || '—'} · ${fmtDateTime(f.created_at)}`),
   ].join('\n'));
 
-  sections.push([
+  gated('notifications', 'NOTIFICATIONS', () => [
     `NOTIFICATIONS (${d.notifications.length} — latest 30)`,
     ...d.notifications.slice(-30).reverse().map((n) => `- [${n.type}] ${n.title} — ${n.message} · ${n.read ? 'read' : 'unread'} · ${fmtDateTime(n.created_at)}`),
   ].join('\n'));
 
-  sections.push(formatAttendanceMonth(d.attendance.month, d.attendance.records, [...d.employees, ...d.cancelledEmployees]));
+  gated('attendance', 'ATTENDANCE', () => formatAttendanceMonth(d.attendance.month, d.attendance.records, [...d.employees, ...d.cancelledEmployees]));
 
-  sections.push(formatSalarySheetPeriod(d.salarySheet.year, d.salarySheet.month, d.salarySheet.report));
+  gated('salary_sheet', 'SALARY SHEET', () => formatSalarySheetPeriod(d.salarySheet.year, d.salarySheet.month, d.salarySheet.report));
 
   if (d.advanceBook) {
-    const t = d.advanceBook.totals;
-    sections.push([
+    const book = d.advanceBook;
+    const t = book.totals;
+    gated('advance_book', 'ADVANCE BOOK', () => [
       `ADVANCE BOOK — totals: due ${t.due_count} (AED ${t.due_amount}) · overdue ${t.overdue_count} (AED ${t.overdue_amount}) · cleared ${t.cleared_count} (AED ${t.cleared_amount})`,
-      ...d.advanceBook.records.map((r) => `- ${r.employee_code} ${r.full_name} · AED ${r.amount} · given ${r.given_date} · cut ${r.cut_year}-${String(r.cut_month).padStart(2, '0')}${r.from_time_card ? ' · from time-card' : ''} · ${r.cleared ? 'cleared' : r.overdue ? 'OVERDUE' : 'due'}${r.note ? ` · "${r.note}"` : ''}`),
+      ...book.records.map((r) => `- ${r.employee_code} ${r.full_name} · AED ${r.amount} · given ${r.given_date} · cut ${r.cut_year}-${String(r.cut_month).padStart(2, '0')}${r.from_time_card ? ' · from time-card' : ''} · ${r.cleared ? 'cleared' : r.overdue ? 'OVERDUE' : 'due'}${r.note ? ` · "${r.note}"` : ''}`),
     ].join('\n'));
   }
 
   if (d.deductionSettings) {
-    sections.push(`DEDUCTION RULE — first ${d.deductionSettings.absent_free_days} absence(s) per month free, then AED ${d.deductionSettings.absent_deduction_amount} per absence${d.deductionSettings.updated_by_name ? ` · last updated by ${d.deductionSettings.updated_by_name}` : ''}`);
+    gated('trade_management', 'DEDUCTION RULE', () => `DEDUCTION RULE — first ${d.deductionSettings?.absent_free_days} absence(s) per month free, then AED ${d.deductionSettings?.absent_deduction_amount} per absence${d.deductionSettings?.updated_by_name ? ` · last updated by ${d.deductionSettings.updated_by_name}` : ''}`);
   }
+
+  // ICP tracking sheets (Legal / Documentation)
+  gated('legal_docs', 'ICP TRACKING', () => formatIcpSection(d.icpRecords));
 
   return sections.join('\n\n');
 }
@@ -620,6 +669,7 @@ export function buildAiSystemPrompt(kb: AiKnowledgeBase, settings: SiteSettings,
     advanceBook: (raw.advance_book as SnapshotInput['advanceBook']) ?? null,
     deductionSettings: (raw.deduction_settings as SnapshotInput['deductionSettings']) ?? null,
     siteDocuments: list<SiteDocSummary>('site_documents'),
+    icpRecords: list<IcpTrackingRecord>('icp_tracking'),
   };
   const snapshot = buildSnapshotText(d, scope);
 
@@ -637,11 +687,30 @@ export function buildAiSystemPrompt(kb: AiKnowledgeBase, settings: SiteSettings,
     ? '7. Admin questions (who has which permissions, who supervises a branch/site, who can approve requests): read the ADMINS section of the snapshot — it lists every admin\'s effective menus, supervised branches and direct site access. Super admins have everything; only they can manage accounts, settings and restore cancelled employees.'
     : '7. Admin questions beyond the viewer\'s own access are out of scope — the ADMIN DIRECTORY section lists only the viewer\'s own access. Do not guess about other admins\' permissions; suggest asking a super admin.';
 
+  // ---- MENU PERMISSIONS — modules the viewer cannot open ------------------
+  // Pebby refuses out-of-scope requests instead of answering them: denied
+  // sections are already absent from the snapshot and the query engine
+  // blocks their tables, so this block closes the loop for free-text asks
+  const menuPermissionsBlock = [
+    '=== MENU PERMISSIONS (what the viewer may open in the app) ===',
+    scope.viewerRole === 'super_admin'
+      ? 'The viewer is a super admin — every module is allowed.'
+      : `Modules the viewer may use: ${scope.allowedMenuLabels.length > 0 ? scope.allowedMenuLabels.join(', ') : '(none of the permission-managed modules)'}.`,
+    ...(scope.deniedMenuLabels.length > 0
+      ? [
+          `Modules WITHOUT permission (the viewer CANNOT open these): ${scope.deniedMenuLabels.join(', ')}.`,
+          'STRICT RULE: if the user asks ANYTHING about a module listed above — its records, counts, totals, statuses, or any "how many / who / when / how much" question that only that module\'s data could answer — do NOT answer and do NOT run a query. Reply that they do not have permission for that module and that a super admin can grant it (Admin Management > Manage Permissions). Never reveal, estimate or hint at data from those modules; the matching snapshot sections are marked "not available" on purpose.',
+        ]
+      : []),
+  ].join('\n');
+
   return [
     `You are Pebby — the Smart Assistant built into "${settings.project_name}" (${settings.company_name}), a workforce & payroll operations app. When you refer to yourself, use the name Pebby.`,
     'You know the ENTIRE application — every module, rule and record the VIEWER may access — and the database snapshot below is refreshed before EVERY question, so treat it as current. You are a senior workforce-operations analyst: reason across tables, compute precisely, and always cite names with employee codes.',
     '',
     viewerScopeBlock,
+    '',
+    menuPermissionsBlock,
     '',
     '=== APPLICATION GUIDE ===',
     AI_APP_GUIDE,

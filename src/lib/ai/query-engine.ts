@@ -36,8 +36,9 @@
 
 import { dataApi } from '@/lib/data';
 import type { AiScope } from '@/lib/ai/scope';
+import type { AppView } from '@/store/app-store';
 import type {
-  AttendanceShareLink, Attendance, EmployeeVM, TradeRate,
+  AttendanceShareLink, Attendance, EmployeeVM, IcpTrackingRecord, TradeRate,
 } from '@/lib/types';
 
 // ---------------------------------------------------------------------------
@@ -206,6 +207,9 @@ interface TableDef {
    *  directory, whole-org attendance summaries) — the run guard and the
    * prompt dictionary both honour this */
   superOnly?: boolean;
+  /** sidebar menu that owns this table — a viewer WITHOUT that menu
+   *  permission can never query it (run guard + dictionary filtering) */
+  menu?: AppView;
   fetch: (spec: AiQuerySpec, scope?: AiScope) => Promise<FetchResult>;
 }
 
@@ -260,6 +264,7 @@ const TABLES: Record<string, TableDef> = {
     fields: Object.keys(employeeRow({} as unknown as EmployeeVM)),
     defaultFields: ['employee_code', 'full_name', 'nationality', 'position', 'trade_name', 'site_name', 'status', 'join_date'],
     defaultOrder: { field: 'employee_code' },
+    menu: 'employees',
     fetch: () => fetchEmployeeTable(false),
   },
   cancelled_employees: {
@@ -267,6 +272,7 @@ const TABLES: Record<string, TableDef> = {
     fields: Object.keys(employeeRow({} as unknown as EmployeeVM)),
     defaultFields: ['employee_code', 'full_name', 'nationality', 'position', 'trade_name', 'status', 'join_date'],
     defaultOrder: { field: 'employee_code' },
+    menu: 'employees',
     fetch: () => fetchEmployeeTable(true),
   },
   cancellation_requests: {
@@ -274,6 +280,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_name', 'employee_code', 'employee_position', 'employee_status', 'status', 'reason', 'requested_by_name', 'requested_at', 'reviewed_by_name', 'reviewed_at'],
     defaultFields: ['employee_name', 'employee_code', 'status', 'requested_by_name', 'requested_at', 'reviewed_by_name', 'reviewed_at', 'reason'],
     defaultOrder: { field: 'requested_at', desc: true },
+    menu: 'cancellation_requests',
     fetch: async () => {
       const list = await dataApi.listCancellationRequests();
       return {
@@ -297,6 +304,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_name', 'employee_code', 'leave_type', 'start_date', 'end_date', 'total_days', 'reason', 'status', 'requested_by_name', 'requested_at', 'reviewed_by_name', 'reviewed_at'],
     defaultFields: ['employee_name', 'employee_code', 'leave_type', 'start_date', 'end_date', 'total_days', 'status', 'requested_at', 'reviewed_at'],
     defaultOrder: { field: 'requested_at', desc: true },
+    menu: 'leave_requests',
     fetch: async () => {
       const list = await dataApi.listLeaveRequests();
       return {
@@ -323,6 +331,7 @@ const TABLES: Record<string, TableDef> = {
     defaultFields: ['employee_code', 'employee_name', 'date', 'status', 'hours', 'note'],
     defaultOrder: { field: 'date', desc: true },
     requiresMonth: true,
+    menu: 'attendance',
     fetch: async (spec) => {
       const month = spec.month ?? '';
       const [records, active, cancelled] = await Promise.all([
@@ -353,6 +362,7 @@ const TABLES: Record<string, TableDef> = {
     defaultFields: ['employee_code', 'full_name', 'total_hours', 'gross_salary', 'absent_deduction', 'advance', 'deduction', 'net_salary', 'payment_status'],
     defaultOrder: { field: 'employee_code' },
     requiresMonth: true,
+    menu: 'salary_sheet',
     fetch: async (spec, scope) => {
       const month = spec.month ?? '';
       const year = Number(month.slice(0, 4));
@@ -392,6 +402,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_code', 'full_name', 'amount', 'given_date', 'cut', 'note', 'cleared', 'overdue', 'applied', 'from_time_card', 'cleared_at', 'created_by_name', 'created'],
     defaultFields: ['employee_code', 'full_name', 'amount', 'given_date', 'cut', 'cleared', 'overdue', 'note'],
     defaultOrder: { field: 'given_date', desc: true },
+    menu: 'advance_book',
     fetch: async () => {
       const book = await dataApi.getAdvanceBook();
       if (!book) return { rows: [] };
@@ -422,6 +433,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['name', 'description', 'is_active', 'rates', 'created'],
     defaultFields: ['name', 'is_active', 'rates'],
     defaultOrder: { field: 'name' },
+    menu: 'trade_management',
     fetch: async () => {
       const list = await dataApi.listTrades();
       return {
@@ -442,6 +454,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['trade_name', 'salary_role', 'experience_tier', 'hourly_rate', 'effective_from', 'effective_to'],
     defaultFields: ['trade_name', 'salary_role', 'experience_tier', 'hourly_rate', 'effective_from', 'effective_to'],
     defaultOrder: { field: 'effective_from', desc: true },
+    menu: 'trade_management',
     fetch: async (spec) => {
       const trades = await dataApi.listTrades();
       if (spec.trade_id) {
@@ -490,6 +503,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_name', 'employee_code', 'type', 'reason', 'absent_dates', 'issued_by_name', 'date'],
     defaultFields: ['employee_name', 'employee_code', 'type', 'reason', 'issued_by_name', 'date'],
     defaultOrder: { field: 'date', desc: true },
+    menu: 'notifications',
     fetch: async () => {
       const list = await dataApi.listWarnings();
       return {
@@ -510,6 +524,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_name', 'employee_code', 'amount', 'reason', 'issued_by_name', 'date'],
     defaultFields: ['employee_name', 'employee_code', 'amount', 'reason', 'issued_by_name', 'date'],
     defaultOrder: { field: 'date', desc: true },
+    menu: 'notifications',
     fetch: async () => {
       const list = await dataApi.listFines();
       return {
@@ -529,6 +544,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['type', 'title', 'message', 'read', 'date'],
     defaultFields: ['type', 'title', 'message', 'read', 'date'],
     defaultOrder: { field: 'date', desc: true },
+    menu: 'notifications',
     fetch: async () => {
       const list = await dataApi.listNotifications();
       return {
@@ -547,6 +563,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['token_number', 'employee_name', 'employee_id', 'document_type', 'document_number', 'site_name', 'team_leader_name', 'is_renewal', 'previous_token_id', 'renewal_date', 'items', 'created'],
     defaultFields: ['token_number', 'employee_name', 'site_name', 'is_renewal', 'renewal_date', 'items'],
     defaultOrder: { field: 'renewal_date', desc: true },
+    menu: 'uniform_registry',
     fetch: async () => {
       const list = await dataApi.listUniformEntries();
       return {
@@ -572,6 +589,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_code', 'employee_name', 'note', 'author_name', 'date'],
     defaultFields: ['employee_code', 'employee_name', 'note', 'author_name', 'date'],
     defaultOrder: { field: 'date', desc: true },
+    menu: 'payroll',
     fetch: async () => {
       const [notes, active, cancelled] = await Promise.all([
         dataApi.listEmployeeNotes(),
@@ -598,6 +616,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_code', 'employee_name', 'from_site', 'to_site', 'effective_date', 'moved_at'],
     defaultFields: ['employee_code', 'employee_name', 'from_site', 'to_site', 'effective_date', 'moved_at'],
     defaultOrder: { field: 'moved_at', desc: true },
+    menu: 'employees',
     fetch: async () => {
       const [transfers, active, cancelled, sites] = await Promise.all([
         dataApi.listSiteTransfers(),
@@ -627,6 +646,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['token', 'site_name', 'month_key', 'status', 'created_by_name', 'created', 'submitted_at', 'submit_count'],
     defaultFields: ['token', 'site_name', 'month_key', 'status', 'created', 'submit_count'],
     defaultOrder: { field: 'created', desc: true },
+    menu: 'attendance',
     fetch: async () => {
       const list = (await dataApi.listAttendanceShareLinks()) as AttendanceShareLink[];
       return {
@@ -648,6 +668,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['employee_code', 'employee_name', 'taken_at', 'medicines', 'total_amount', 'payment', 'recorded_by'],
     defaultFields: ['employee_code', 'employee_name', 'taken_at', 'medicines', 'total_amount', 'payment'],
     defaultOrder: { field: 'taken_at', desc: true },
+    menu: 'medicine_registry',
     fetch: async () => {
       const list = await dataApi.listMedicineRecords();
       const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -675,6 +696,7 @@ const TABLES: Record<string, TableDef> = {
     defaultFields: ['month', 'site', 'hours', 'days'],
     defaultOrder: { field: 'month', desc: true },
     requiresEmployeeId: true,
+    menu: 'working_hours',
     fetch: async (spec) => {
       const report = await dataApi.getEmployeeWorkingHours(spec.employee_id ?? '');
       const rows = report.monthlyBreakdown.flatMap((m) =>
@@ -718,6 +740,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['name', 'location', 'is_active', 'site_count', 'employee_count', 'created'],
     defaultFields: ['name', 'location', 'is_active', 'site_count', 'employee_count'],
     defaultOrder: { field: 'name' },
+    menu: 'branches',
     fetch: async () => {
       const list = await dataApi.listBranches();
       return {
@@ -737,6 +760,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['name', 'client_name', 'project_name', 'supervisor', 'is_active', 'employee_count', 'created'],
     defaultFields: ['name', 'client_name', 'project_name', 'supervisor', 'is_active', 'employee_count'],
     defaultOrder: { field: 'name' },
+    menu: 'sites',
     fetch: async () => {
       const list = await dataApi.listSites();
       return {
@@ -757,6 +781,7 @@ const TABLES: Record<string, TableDef> = {
     fields: ['name', 'location', 'capacity', 'is_active', 'employee_count', 'created'],
     defaultFields: ['name', 'location', 'capacity', 'is_active', 'employee_count'],
     defaultOrder: { field: 'name' },
+    menu: 'camps',
     fetch: async (spec, scope) => {
       const list = await dataApi.listCamps();
       // branch-scoped viewers only see camps housing their own employees,
@@ -792,6 +817,43 @@ const TABLES: Record<string, TableDef> = {
     fetch: async () => {
       const list = await dataApi.listCompanies();
       return { rows: list.map((c) => ({ name: c.name, created: fmtDate(c.created_at) })) };
+    },
+  },
+  icp_tracking: {
+    doc: 'ICP expiry tracking records (Legal / Documentation) — employee_name, arabic_name, unified_number (UID), profession, nationality, icp_status (e.g. ACTIVE / USED), actual_icp_expiry_date, alert_date (actual expiry − 5 calendar days), company_name, branch_name, class, tracking_status (pending|appointment_taken|emirates_id_received|cancelled|on_hold), appointment_date, appointment_booked_by_name, iloe, whi, icp_fee, fines, total_expenses (ALWAYS ILOE+WHI+ICP fee+fines, AED), icp_id, completed_at (Emirates ID received), created_by_name, created',
+    fields: ['employee_name', 'arabic_name', 'unified_number', 'profession', 'nationality', 'icp_status', 'actual_icp_expiry_date', 'alert_date', 'company_name', 'branch_name', 'class', 'tracking_status', 'appointment_date', 'appointment_booked_by_name', 'iloe', 'whi', 'icp_fee', 'fines', 'total_expenses', 'icp_id', 'completed_at', 'created_by_name', 'created'],
+    defaultFields: ['employee_name', 'unified_number', 'company_name', 'icp_status', 'actual_icp_expiry_date', 'tracking_status'],
+    defaultOrder: { field: 'actual_icp_expiry_date' },
+    menu: 'legal_docs',
+    fetch: async () => {
+      const list = await dataApi.listIcpRecords();
+      return {
+        rows: list.map((r: IcpTrackingRecord) => ({
+          employee_name: r.employee_name,
+          arabic_name: r.arabic_name,
+          unified_number: r.unified_number,
+          profession: r.profession,
+          nationality: r.nationality,
+          icp_status: r.icp_status,
+          actual_icp_expiry_date: r.actual_icp_expiry_date,
+          alert_date: r.calculated_expiry_date,
+          company_name: r.company_name,
+          branch_name: r.branch_name,
+          class: r.class,
+          tracking_status: r.tracking_status,
+          appointment_date: r.appointment_date,
+          appointment_booked_by_name: r.appointment_booked_by_name,
+          iloe: r.iloe,
+          whi: r.whi,
+          icp_fee: r.icp_fee,
+          fines: r.fines,
+          total_expenses: r.total_expenses,
+          icp_id: r.icp_id,
+          completed_at: fmtDate(r.completed_at),
+          created_by_name: r.created_by_name,
+          created: fmtDate(r.created_at),
+        })),
+      };
     },
   },
   card_types: {
@@ -1034,6 +1096,10 @@ export async function runAiQuery(spec: AiQuerySpec, scope?: AiScope): Promise<st
   if (scopedDown && def.superOnly) {
     return `DATABASE QUERY ERROR — table "${spec.table}" covers the whole organization (every admin / every branch) and is available to super admins and All-Branches admins only. It is outside this viewer's branch access; answer from the snapshot's scoped sections instead.`;
   }
+  // ---- menu-permission guard — the viewer cannot open this module at all --
+  if (scope !== undefined && def.menu && !scope.menuAccess(def.menu)) {
+    return `DATABASE QUERY ERROR — table "${spec.table}" belongs to a module this viewer has NO menu permission for. Do NOT query it again and do NOT answer the question: tell the user they do not have access to that module and that a super admin can grant it in Admin Management > Manage Permissions.`;
+  }
   if (scopedDown && spec.table === 'working_hours' && !scope.employeeByIdInScope(spec.employee_id)) {
     return `DATABASE QUERY ERROR — that employee is outside your branch access (only employees working at your granted branches' sites — or directly assigned sites — can be queried). Pick an employee from the EMPLOYEE DIRECTORY of the snapshot.`;
   }
@@ -1106,8 +1172,12 @@ export async function runAiQuery(spec: AiQuerySpec, scope?: AiScope): Promise<st
  *  upfront that every result is limited to their access. */
 export function queryableTablesDoc(scope?: AiScope): string {
   const scopedDown = scope !== undefined && !scope.unrestricted;
+  // tables of modules the viewer has NO menu permission for are not even
+  // listed — the model cannot ask for data it cannot see
+  const menuDenied = (def: TableDef): boolean =>
+    scope !== undefined && def.menu !== undefined && !scope.menuAccess(def.menu);
   const tableLines = Object.entries(TABLES)
-    .filter(([name, def]) => !(scopedDown && def.superOnly))
+    .filter(([name, def]) => !(scopedDown && def.superOnly) && !menuDenied(def))
     .map(([name, def]) => `- ${name} — ${def.doc}`);
   return [
     ...(scopedDown

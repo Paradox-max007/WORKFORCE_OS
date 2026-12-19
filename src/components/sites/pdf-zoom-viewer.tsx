@@ -26,6 +26,11 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.1;
 
+/** 1 PDF point = 1/72 inch, 1 CSS px = 1/96 inch — a viewport scaled by
+ *  96/72 paints each page at its TRUE physical paper size (an A4 sheet shows
+ *  794×1123 px on screen; zoom 100% = the original height & width). */
+const PDF_TRUE_SCALE = 96 / 72;
+
 type FitMode = 'none' | 'width' | 'page';
 
 export function PdfZoomViewer({
@@ -110,19 +115,22 @@ export function PdfZoomViewer({
     }
     renderingRef.current = true;
     try {
-      // canvas output is rendered at 2x for crisp text, displayed at zoom size
+      // Crisp output WITHOUT blank bands: the viewport and the bitmap are
+      // rendered at the SAME scale (zoom × true paper size × outputScale),
+      // then the canvas is DISPLAYED at outputScale ÷ outputScale — i.e. the
+      // page's original size × zoom. (The old code sized the bitmap at
+      // w×outputScale but rendered only w×h into it, leaving a blank white
+      // band on the right and bottom of every page.)
       const outputScale = Math.min(2, Math.max(1, window.devicePixelRatio || 1)) * (zoom > 1.5 ? 1 : 1.5);
       for (let i = 1; i <= pdf.numPages; i++) {
         const canvas = canvasRefs.current[i - 1];
         if (!canvas) continue;
         const p = await pdf.getPage(i);
-        const viewport = p.getViewport({ scale: zoom });
-        const w = Math.floor(viewport.width);
-        const h = Math.floor(viewport.height);
-        canvas.width = Math.floor(w * outputScale);
-        canvas.height = Math.floor(h * outputScale);
-        canvas.style.width = `${w}px`;
-        canvas.style.height = `${h}px`;
+        const viewport = p.getViewport({ scale: zoom * PDF_TRUE_SCALE * outputScale });
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${Math.floor(viewport.width / outputScale)}px`;
+        canvas.style.height = `${Math.floor(viewport.height / outputScale)}px`;
         await p.render({ canvas, viewport }).promise;
       }
     } catch { /* a cancelled render (zoom changed) is not an error */ }
@@ -147,14 +155,17 @@ export function PdfZoomViewer({
       try {
         const p1 = await pdf.getPage(1);
         const base = p1.getViewport({ scale: 1 });
+        // fit against the page's TRUE paper size (points × 96/72)
+        const trueW = base.width * PDF_TRUE_SCALE;
+        const trueH = base.height * PDF_TRUE_SCALE;
         if (mode === 'width') {
           const avail = scroll.clientWidth - 32;
-          if (avail > 0 && base.width > 0) setZoom(clampZoom(avail / base.width));
+          if (avail > 0 && trueW > 0) setZoom(clampZoom(avail / trueW));
         } else if (mode === 'page') {
           const availW = scroll.clientWidth - 32;
           const availH = scroll.clientHeight - 32;
           if (availW > 0 && availH > 0) {
-            setZoom(clampZoom(Math.min(availW / base.width, availH / base.height)));
+            setZoom(clampZoom(Math.min(availW / trueW, availH / trueH)));
           }
         } else {
           setZoom(1);
@@ -281,7 +292,9 @@ export function PdfZoomViewer({
             <canvas
               key={i}
               ref={(el) => { canvasRefs.current[i] = el; }}
-              className="max-w-full rounded-md bg-white shadow-md"
+              // no max-width cap — the paper shows at its ORIGINAL size and
+              // the canvas scrolls when it is wider than the pane
+              className="block bg-white shadow-md"
               aria-label={`Page ${i + 1}`}
             />
           ))}

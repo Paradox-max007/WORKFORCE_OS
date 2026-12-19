@@ -73,11 +73,19 @@ const superScope = buildAiScope({
   viewerName: 'Super Admin', viewerRole: 'super_admin', unrestricted: true,
   branches: allBranches, allSites, assignedSiteIds: new Set(),
   employees, cancelledEmployees: cancelled,
+  menuPermissions: null,
 });
 const branchScope = buildAiScope({
   viewerName: 'Branch Admin', viewerRole: 'admin', unrestricted: false,
   branches: grantedBranches, allSites, assignedSiteIds: new Set(),
   employees, cancelledEmployees: cancelled,
+  // every permission-managed menu on — the engine tests data scoping
+  menuPermissions: Object.fromEntries(
+    ['employees', 'branches', 'sites', 'camps', 'attendance', 'working_hours',
+      'salary_sheet', 'payroll', 'advance_book', 'trade_management', 'uniform_registry',
+      'medicine_registry', 'legal_docs', 'leave_requests', 'cancellation_requests', 'notifications']
+      .map((k) => [k, true]),
+  ) as import('../src/lib/types').MenuPermissionMap,
 });
 
 console.log(`\n=== SCOPE FIXTURES ===`);

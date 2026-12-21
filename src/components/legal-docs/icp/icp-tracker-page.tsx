@@ -6,9 +6,12 @@
 // The editable tracking spreadsheet of the ICP Expiry Tracking PRD:
 //   • six live dashboard cards (Total / Expiring Soon / Pending / Appointment
 //     Taken / Emirates ID Received / Expired);
-//   • an "All Companies" consolidated sheet + one sheet per company (tabs
-//     below the table, like an Excel workbook). Editing in All Companies
-//     updates the ORIGINAL company record (rows keep their company_id);
+//   • an "All Companies" consolidated sheet + one sheet per company. Editing
+//     in All Companies updates the ORIGINAL company record (rows keep their
+//     company_id). The sheet-tab bar is STICKY at the viewport bottom and the
+//     toolbar (view tabs + Arabic toggle + search + actions) is STICKY under
+//     the app header — both stay on screen at any scroll position, like an
+//     Excel workbook window;
 //   • 17 PRD columns with inline cell editing, keyboard flow (Enter = save &
 //     move down, Tab = save & move right, Escape = cancel), Ctrl+Z / Ctrl+Y
 //     undo-redo of ANY action (cell edits, dialog adds/edits, deletes,
@@ -733,8 +736,11 @@ export function IcpTrackerPage() {
         <StatCard label="Expired / Overdue" value={stats.expired} icon={<TriangleAlert size={18} />} tone="rose" hint="Unresolved past expiry" />
       </div>
 
-      {/* ---- view tabs + Arabic name toggle + search + actions ---- */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* ---- view tabs + Arabic name toggle + search + actions ----
+          STICKY: pinned just under the app header while the sheet scrolls,
+          so search, filters and actions stay reachable at any scroll
+          position (Excel-ribbon style) */}
+      <div className="sticky top-16 z-30 -mx-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border border-border/60 bg-card/95 px-3 py-2.5 shadow-lg shadow-black/10 backdrop-blur-xl">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Tabs value={view} onValueChange={(v) => setView(v as ViewFilter)}>
             <TabsList className="flex-wrap">
@@ -1064,40 +1070,8 @@ export function IcpTrackerPage() {
         </span>
       </div>
 
-      {/* ---- company SHEET tabs: All Companies + one per company ---- */}
-      {(companies ?? []).length > 0 && (
-        <div className="border-t border-border/60 pt-2">
-          <div className="flex items-center justify-between px-1 pb-1.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Company sheets</p>
-            <p className="text-[11px] text-muted-foreground">
-              {(records ?? []).length} record{(records ?? []).length === 1 ? '' : 's'} across {(companies ?? []).length + 1} sheet{(companies ?? []).length === 1 ? '' : 's'}
-            </p>
-          </div>
-          <div className="flex items-end gap-1 overflow-x-auto pb-1">
-            <SheetTab
-              active={allCompanies}
-              label="All Companies"
-              icon={<Layers size={13} />}
-              count={(records ?? []).length}
-              onClick={() => setSheetId(ALL_SHEET)}
-              title="Consolidated editable view — every record stays on its own company sheet"
-            />
-            {(companies ?? []).map((c) => (
-              <SheetTab
-                key={c.id}
-                active={sheetId === c.id}
-                label={c.name}
-                icon={<FileSpreadsheet size={13} />}
-                count={countByCompany.get(c.id) ?? 0}
-                onClick={() => setSheetId(c.id)}
-                title={`Open the ${c.name} sheet`}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* ---- columns visibility popover ---- */}
+      {/* ---- columns visibility popover — deliberately ABOVE the sticky
+          sheet-tab bar so it never hides behind it while scrolling ---- */}
       <div className="flex items-center justify-between">
         <Popover>
           <PopoverTrigger asChild>
@@ -1216,6 +1190,42 @@ export function IcpTrackerPage() {
         <p className="px-1 text-[11px] text-muted-foreground/70">
           Demo mode — data lives in this browser. Supabase deployments get the same engine server-side (hourly cron + RPCs in <code className="font-mono">supabase/migrations/20261218_icp_tracking.sql</code>).
         </p>
+      )}
+
+      {/* ---- company SHEET tabs: All Companies + one per company ----
+          STICKY at the viewport bottom — the workbook's sheet-tab bar stays
+          on screen at every scroll position, exactly like Excel. It is the
+          page's LAST laid-out element so nothing ever hides beneath it. */}
+      {(companies ?? []).length > 0 && (
+        <div className="sticky bottom-0 z-30 -mx-1 border-t border-border/60 bg-background/95 px-1 pt-2 pb-1 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.4)] backdrop-blur-xl">
+          <div className="flex items-center justify-between px-1 pb-1.5">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Company sheets</p>
+            <p className="text-[11px] text-muted-foreground">
+              {(records ?? []).length} record{(records ?? []).length === 1 ? '' : 's'} across {(companies ?? []).length + 1} sheet{(companies ?? []).length === 1 ? '' : 's'}
+            </p>
+          </div>
+          <div className="flex items-end gap-1 overflow-x-auto pb-1">
+            <SheetTab
+              active={allCompanies}
+              label="All Companies"
+              icon={<Layers size={13} />}
+              count={(records ?? []).length}
+              onClick={() => setSheetId(ALL_SHEET)}
+              title="Consolidated editable view — every record stays on its own company sheet"
+            />
+            {(companies ?? []).map((c) => (
+              <SheetTab
+                key={c.id}
+                active={sheetId === c.id}
+                label={c.name}
+                icon={<FileSpreadsheet size={13} />}
+                count={countByCompany.get(c.id) ?? 0}
+                onClick={() => setSheetId(c.id)}
+                title={`Open the ${c.name} sheet`}
+              />
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

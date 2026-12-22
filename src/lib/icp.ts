@@ -5,6 +5,9 @@
 // Documentation page:
 //   • parseIcpPasteText — the ICP bulk-paste parser (PRD §4.2)
 //   • icpRowToParsed    — flexible Excel-row mapping (PRD §4.1 option 3)
+//   • isIcpDuplicate / resolveIcpDuplicate — the smart import dedup: a row is
+//     a duplicate only when name AND unified number both match, and only the
+//     expiry date is ever refreshed (fill empty / update changed / skip same)
 //   • expiry math (actual − 5 calendar days), colour buckets, default sort
 //     priority, notification eligibility (PRD §5 / §7.1)
 // No React, no dataApi — fully unit-testable.
@@ -60,6 +63,55 @@ export function icpDaysLeft(actual: string | null): number | null {
   const today = new Date();
   const today0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   return Math.round((new Date(y, m - 1, d).getTime() - today0.getTime()) / 86400000);
+}
+
+// ---------------------------------------------------------------------------
+// Import duplicate resolution (bulk paste / Excel)
+// ---------------------------------------------------------------------------
+// A pasted row is a duplicate ONLY when BOTH the name (case- and
+// whitespace-insensitive) AND the unified number match an existing record on
+// the SAME company sheet. For a duplicate the engine NEVER rewrites the whole
+// record — only the expiry date is touched, and only when it changes
+// something:
+//   • existing record has NO expiry date  → set it from the pasted row;
+//   • both have a date and they DIFFER    → refresh to the pasted (latest) date;
+//   • same date (or the paste has none)   → skip the row entirely.
+
+/** Duplicate match: same company sheet + same unified number + same name
+ *  (case/whitespace-insensitive). A row without a UID can never match. */
+export function isIcpDuplicate(
+  row: Pick<IcpParsedRow, 'employee_name' | 'unified_number'>,
+  record: Pick<IcpTrackingRecord, 'company_id' | 'employee_name' | 'unified_number'>,
+  companyId: string,
+): boolean {
+  const uid = row.unified_number.trim();
+  if (!uid) return false;
+  return record.company_id === companyId
+    && (record.unified_number ?? '').trim() === uid
+    && record.employee_name.trim().toLowerCase() === row.employee_name.trim().toLowerCase();
+}
+
+/** What to do with a pasted row that already matched an existing record. */
+export type IcpDupDecision =
+  | { action: 'update_date'; wasEmpty: boolean }
+  | { action: 'skip'; reason: 'same_date' | 'no_new_date' };
+
+/** The smart-date rule: update the expiry date only when the paste actually
+ *  changes it — fill an empty date, or refresh a different one to the pasted
+ *  (latest) date. Identical dates are skipped; a paste without a date never
+ *  touches the record either. */
+export function resolveIcpDuplicate(
+  existing: { actual_icp_expiry_date: string | null },
+  incoming: { actual_icp_expiry_date?: string | null },
+): IcpDupDecision {
+  const inDate = incoming.actual_icp_expiry_date?.trim() || null;
+  const exDate = existing.actual_icp_expiry_date?.trim() || null;
+  if (inDate) {
+    if (!exDate) return { action: 'update_date', wasEmpty: true };
+    if (inDate !== exDate) return { action: 'update_date', wasEmpty: false };
+    return { action: 'skip', reason: 'same_date' };
+  }
+  return { action: 'skip', reason: 'no_new_date' };
 }
 
 // ---------------------------------------------------------------------------

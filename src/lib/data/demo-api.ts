@@ -111,8 +111,10 @@ import {
   cleanIcpNationality,
   icpCycleKey,
   icpTotal,
+  isIcpDuplicate,
   isIcpNotificationEligible,
   ICP_STATUS_LABEL,
+  resolveIcpDuplicate,
 } from '@/lib/icp';
 import {
   absentDeductionOf,
@@ -2739,16 +2741,18 @@ export const demoApi = {
     saveAndEmit(['icp_tracking_record']);
   },
 
-  /** Commit a parsed import batch: duplicate handling per PRD §4.3 — update
-   *  ONLY the approved ICP fields (never appointments, branch, class or the
-   *  manual expense columns); new rows auto-link employees by exact name. */
+  /** Commit a parsed import batch — the smart-date dedup (PRD §4.3):
+   *  a row is a duplicate only when BOTH the name (case-insensitive) and the
+   *  unified number match an existing record on the same company sheet. A
+   *  duplicate only ever touches the EXPIRY DATE — empty is filled, a changed
+   *  date is refreshed to the pasted (latest) one, an identical date (or a
+   *  paste without a date) is skipped. Nothing else is overwritten:
+   *  appointments, branch, class and the expense columns always stay. */
   async importIcpRecords(payload: {
     company_id: string;
     source: 'icp_paste' | 'excel';
     rows: IcpParsedRow[];
-    duplicateMode: 'update' | 'skip';
     rawText: string;
-    perRow?: Record<number, 'update' | 'skip'>;
   }): Promise<IcpImportResult> {
     const me = currentProfile();
     const company = db.companies.find((c) => c.id === payload.company_id);
@@ -2760,41 +2764,39 @@ export const demoApi = {
     let failed = 0;
     const outcomes: { name: string; uid: string; outcome: string }[] = [];
 
-    payload.rows.forEach((row, i) => {
+    payload.rows.forEach((row) => {
       if (row.errors.length > 0 || !row.employee_name.trim()) {
         failed += 1;
         outcomes.push({ name: row.employee_name || '(unnamed)', uid: row.unified_number, outcome: 'failed' });
         return;
       }
-      const dup = row.unified_number
-        ? db.icpRecords.find((r) => r.company_id === payload.company_id && r.unified_number === row.unified_number)
-        : undefined;
+      const dup = db.icpRecords.find((r) => isIcpDuplicate(row, r, payload.company_id));
       if (dup) {
-        const mode = payload.perRow?.[i] ?? payload.duplicateMode;
-        if (mode === 'skip') {
+        const decision = resolveIcpDuplicate(dup, row);
+        if (decision.action === 'skip') {
           skipped += 1;
-          outcomes.push({ name: row.employee_name, uid: row.unified_number, outcome: 'skipped duplicate' });
+          outcomes.push({
+            name: row.employee_name, uid: row.unified_number,
+            outcome: decision.reason === 'same_date' ? 'skipped — same expiry date' : 'skipped — no new expiry date',
+          });
           return;
         }
-        const before = { ...dup };
-        // approved ICP fields only — workflow fields stay untouched
-        dup.employee_name = row.employee_name.trim();
-        dup.arabic_name = row.arabic_name ?? dup.arabic_name;
-        dup.profession = row.profession ?? dup.profession;
-        dup.nationality = cleanIcpNationality(row.nationality) ?? dup.nationality;
-        dup.icp_status = row.icp_status ?? dup.icp_status;
-        if (row.actual_icp_expiry_date) {
-          dup.actual_icp_expiry_date = row.actual_icp_expiry_date;
-          dup.calculated_expiry_date = calcIcpAlertDate(row.actual_icp_expiry_date);
-        }
+        const before = dup.actual_icp_expiry_date;
+        dup.actual_icp_expiry_date = row.actual_icp_expiry_date;
+        dup.calculated_expiry_date = calcIcpAlertDate(row.actual_icp_expiry_date);
         dup.updated_at = nowISO();
         db.icpHistory.push({
           id: uid(), record_id: dup.id, employee_name: dup.employee_name,
-          summary: `ICP import updated ${Object.keys(before).filter((k) => String((before as Record<string, unknown>)[k] ?? '') !== String((dup as unknown as Record<string, unknown>)[k] ?? '')).length} field(s)`,
+          summary: decision.wasEmpty
+            ? `ICP import set the expiry date to ${row.actual_icp_expiry_date} (was empty) — no other field changed`
+            : `ICP import updated the expiry date ${before} → ${row.actual_icp_expiry_date} (latest pasted date) — no other field changed`,
           changed_by: me?.id ?? null, changed_at: nowISO(),
         });
         updated += 1;
-        outcomes.push({ name: row.employee_name, uid: row.unified_number, outcome: 'updated existing' });
+        outcomes.push({
+          name: row.employee_name, uid: row.unified_number,
+          outcome: decision.wasEmpty ? 'expiry date added' : 'expiry date updated',
+        });
         return;
       }
       // new row — try to link a directory employee by exact (case-insensitive) name

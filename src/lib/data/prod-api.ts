@@ -1413,10 +1413,10 @@ export const prodApi = {
     company_id: string;
     source: 'icp_paste' | 'excel';
     rows: IcpParsedRow[];
-    duplicateMode: 'update' | 'skip';
     rawText: string;
-    perRow?: Record<number, 'update' | 'skip'>;
   }): Promise<IcpImportResult> {
+    // duplicate resolution is fully server-side (import_icp_records RPC):
+    // matched on name + unified number, only the expiry date is ever refreshed
     const { data, error } = await sb().rpc('import_icp_records', {
       p_payload: {
         company_id: payload.company_id,
@@ -1429,7 +1429,6 @@ export const prodApi = {
           nationality: r.nationality,
           actual_icp_expiry_date: r.actual_icp_expiry_date,
           icp_status: r.icp_status,
-          mode: payload.perRow?.[payload.rows.indexOf(r)] ?? payload.duplicateMode,
         })),
         raw_text: payload.rawText.slice(0, 100000),
       },

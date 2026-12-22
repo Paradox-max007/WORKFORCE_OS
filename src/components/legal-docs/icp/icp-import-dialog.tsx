@@ -6,17 +6,22 @@
 // The PRD §4 import engine UI:
 //   • Import from ICP (Bulk Paste) — paste the ICP website listing, parse into
 //     a preview (English + Arabic names, UID, profession, expiry, nationality,
-//     ICP status), validate, resolve duplicates, commit with a full audit;
+//     ICP status), validate, commit with a full audit;
 //   • Import Excel File — virus/macro scanned (lib/file-guard), headers mapped
 //     flexibly (workers name / UID / actual ICP expiry…), same preview;
-//   • duplicate handling: Update existing / Skip — globally or per row
-//     (PRD §4.3), and updates only ever touch the approved ICP fields;
+//   • duplicate resolution is AUTOMATIC (the smart-date rule in lib/icp.ts): a
+//     pasted row is a duplicate only when BOTH the name and the unified
+//     number match an existing record on the same company sheet. A duplicate
+//     never rewrites the record — only the expiry date is touched, and only
+//     when it changes something: empty → filled, different → refreshed to the
+//     pasted (latest) date, identical → skipped. The preview shows the exact
+//     action per row before anything is committed;
 //   • import history: every batch keeps counts + the original pasted text.
 // ============================================================================
 
 import {
-  AlertTriangle, CheckCircle2, ClipboardPaste, FileSpreadsheet, FileUp,
-  History, Loader2, ShieldCheck, Upload, X,
+  AlertTriangle, CalendarClock, CheckCircle2, ClipboardPaste, FileSpreadsheet, FileUp,
+  History, Loader2, Plus, ShieldCheck, SkipForward, Upload, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -31,18 +36,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { dataApi } from '@/lib/data';
 import { scanCellValues, scanUploadedFile } from '@/lib/file-guard';
-import { icpExcelRowToParsed, ICP_PASTE_SAMPLE, parseIcpPasteText } from '@/lib/icp';
+import {
+  icpExcelRowToParsed, isIcpDuplicate, ICP_PASTE_SAMPLE, parseIcpPasteText, resolveIcpDuplicate,
+} from '@/lib/icp';
 import { cn } from '@/lib/utils';
 import type {
   Company, IcpImportBatch, IcpParsedRow, IcpTrackingRecord,
 } from '@/lib/types';
 
-/** one preview row = parsed row + duplicate resolution */
+/** one preview row = parsed row + its automatic duplicate resolution */
 interface PreviewRow {
   row: IcpParsedRow;
   duplicateOf: IcpTrackingRecord | null;
-  /** per-row override of the global duplicate mode */
-  mode: 'update' | 'skip';
 }
 
 export function IcpImportDialog({
@@ -59,7 +64,6 @@ export function IcpImportDialog({
   const [companyId, setCompanyId] = useState(defaultCompanyId || companies[0]?.id || '');
   const [pasteText, setPasteText] = useState('');
   const [preview, setPreview] = useState<PreviewRow[] | null>(null);
-  const [dupMode, setDupMode] = useState<'update' | 'skip'>('update');
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [fileName, setFileName] = useState('');
@@ -90,7 +94,7 @@ export function IcpImportDialog({
       toast.error('Nothing could be parsed', { description: 'Each record needs a "Unified Number: …" line — copy the listing straight from the ICP website.' });
       return;
     }
-    setPreview(parsed.map((row) => ({ row, duplicateOf: findDuplicate(row, companyId, records), mode: 'update' })));
+    setPreview(parsed.map((row) => ({ row, duplicateOf: findDuplicate(row, companyId, records) })));
     toast.success(`${parsed.length} record${parsed.length === 1 ? '' : 's'} parsed`, {
       description: 'Check the preview — warnings never block an import, errors do.',
     });
@@ -126,7 +130,7 @@ export function IcpImportDialog({
         setScanning(false);
         return;
       }
-      setPreview(parsed.map((row) => ({ row, duplicateOf: findDuplicate(row, companyId, records), mode: 'update' })));
+      setPreview(parsed.map((row) => ({ row, duplicateOf: findDuplicate(row, companyId, records) })));
       toast.success(`${parsed.length} row${parsed.length === 1 ? '' : 's'} read from ${file.name}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'The file could not be read');
@@ -141,20 +145,20 @@ export function IcpImportDialog({
     [preview],
   );
   const dupCount = useMemo(() => (preview ?? []).filter((p) => p.duplicateOf).length, [preview]);
+  const dateUpdates = useMemo(
+    () => (preview ?? []).filter((p) => p.duplicateOf && resolveIcpDuplicate(p.duplicateOf, p.row).action === 'update_date').length,
+    [preview],
+  );
 
   const commit = async () => {
     if (!companyId || !preview || importable.length === 0 || busy) return;
     setBusy(true);
     try {
-      const perRow: Record<number, 'update' | 'skip'> = {};
-      preview.forEach((p, i) => { if (p.duplicateOf) perRow[i] = p.mode; });
       const result = await dataApi.importIcpRecords({
         company_id: companyId,
         source: mode === 'paste' ? 'icp_paste' : 'excel',
         rows: preview.map((p) => p.row),
-        duplicateMode: dupMode,
         rawText: mode === 'paste' ? pasteText : `Excel file: ${fileName}`,
-        perRow,
       });
       toast.success('Import complete', {
         description: `${result.created} created · ${result.updated} updated · ${result.skipped} skipped · ${result.failed} failed — audited as batch ${result.batch.id.slice(0, 8)}.`,
@@ -178,7 +182,7 @@ export function IcpImportDialog({
           </DialogTitle>
           <DialogDescription>
             Bulk-import workers copied from the ICP website or from an Excel file into the{' '}
-            <span className="font-medium text-foreground">{company?.name ?? '…'}</span> sheet. Duplicates are matched on the Unified Number.
+            <span className="font-medium text-foreground">{company?.name ?? '…'}</span> sheet. Duplicates are matched on the same name AND Unified Number.
           </DialogDescription>
         </DialogHeader>
 
@@ -222,6 +226,7 @@ export function IcpImportDialog({
               <span>
                 Each record: <b>NAME</b> line + optional <b>Arabic name</b> line + <b>Unified Number: …</b> + the
                 profession line with the <b>date</b>, <b>nationality</b> and <b>status</b>. Dates: 30/01/2027, 2027-01-30, 30 Jan 2027.
+                Existing records with the <b>same name + UID</b>: identical expiry → skipped, missing/changed expiry → only the date is updated.
               </span>
               <Button variant="ghost" size="sm" className="h-6 gap-1 px-2 text-[11px]" onClick={() => setPasteText(ICP_PASTE_SAMPLE)}>
                 Use sample
@@ -264,19 +269,12 @@ export function IcpImportDialog({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 Preview — {importable.length} importable / {preview.length} detected
-                {dupCount > 0 && <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">{dupCount} duplicate{dupCount === 1 ? '' : 's'}</span>}
+                {dupCount > 0 && <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">{dupCount} duplicate{dupCount === 1 ? '' : 's'} · {dateUpdates} date update{dateUpdates === 1 ? '' : 's'}</span>}
               </p>
               {dupCount > 0 && (
-                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                  Duplicates:
-                  <Select value={dupMode} onValueChange={(v) => setDupMode(v as 'update' | 'skip')}>
-                    <SelectTrigger className="h-7 w-40 text-[11px]"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="update">Update existing rows</SelectItem>
-                      <SelectItem value="skip">Skip duplicates</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Same name + UID: identical expiry → skipped · missing/changed expiry → only the date is updated
+                </p>
               )}
             </div>
             <div className="max-h-72 overflow-auto rounded-lg border">
@@ -291,7 +289,7 @@ export function IcpImportDialog({
                     <TableHead className="px-2 py-2 text-[10px] uppercase">Nationality</TableHead>
                     <TableHead className="px-2 py-2 text-[10px] uppercase">ICP status</TableHead>
                     <TableHead className="px-2 py-2 text-[10px] uppercase">Validation</TableHead>
-                    {dupCount > 0 && <TableHead className="px-2 py-2 text-[10px] uppercase">Duplicate</TableHead>}
+                    {dupCount > 0 && <TableHead className="px-2 py-2 text-[10px] uppercase">Import action</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -323,22 +321,31 @@ export function IcpImportDialog({
                         </TableCell>
                         {dupCount > 0 && (
                           <TableCell className="px-2 py-1.5">
-                            {p.duplicateOf ? (
-                              <Select
-                                value={p.mode}
-                                onValueChange={(v) => setPreview((prev) => {
-                                  const next = [...(prev ?? [])];
-                                  next[i] = { ...next[i], mode: v as 'update' | 'skip' };
-                                  return next;
-                                })}
-                              >
-                                <SelectTrigger className="h-7 w-28 border-amber-500/30 bg-amber-500/10 px-2 text-[10px]"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="update">Update existing</SelectItem>
-                                  <SelectItem value="skip">Skip</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            ) : <span className="text-muted-foreground/60">—</span>}
+                            {(() => {
+                              if (!p.duplicateOf) {
+                                return <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"><Plus size={10} /> New record</span>;
+                              }
+                              const decision = resolveIcpDuplicate(p.duplicateOf, p.row);
+                              return decision.action === 'update_date' ? (
+                                <span
+                                  title={decision.wasEmpty
+                                    ? `Existing record has no expiry date — the date ${p.row.actual_icp_expiry_date} will be added, nothing else changes`
+                                    : `Expiry ${p.duplicateOf.actual_icp_expiry_date} → ${p.row.actual_icp_expiry_date} (latest pasted date) — nothing else changes`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-600 dark:text-sky-400"
+                                >
+                                  <CalendarClock size={10} /> {decision.wasEmpty ? 'Add expiry date' : 'Update expiry date'}
+                                </span>
+                              ) : (
+                                <span
+                                  title={decision.reason === 'same_date'
+                                    ? `Expiry date already ${p.duplicateOf.actual_icp_expiry_date} — identical, nothing to change`
+                                    : 'The pasted row has no expiry date — nothing to update'}
+                                  className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500"
+                                >
+                                  <SkipForward size={10} /> {decision.reason === 'same_date' ? 'Skip — same date' : 'Skip — no new date'}
+                                </span>
+                              );
+                            })()}
                           </TableCell>
                         )}
                       </TableRow>
@@ -382,6 +389,5 @@ export function IcpImportDialog({
 }
 
 function findDuplicate(row: IcpParsedRow, companyId: string, records: IcpTrackingRecord[]): IcpTrackingRecord | null {
-  if (!row.unified_number) return null;
-  return records.find((r) => r.company_id === companyId && r.unified_number === row.unified_number) ?? null;
+  return records.find((r) => isIcpDuplicate(row, r, companyId)) ?? null;
 }

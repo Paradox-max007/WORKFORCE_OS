@@ -116,6 +116,7 @@ import {
   ICP_STATUS_LABEL,
   resolveIcpDuplicate,
 } from '@/lib/icp';
+import { effectiveEmployeeStatus, isOnApprovedLeave, leaveRef } from '@/lib/leave';
 import {
   absentDeductionOf,
   applyAssignment,
@@ -211,6 +212,12 @@ const isRosterEmployee = (e: Employee): boolean =>
 function markCore(employeeId: string, date: string, value: string | null, byProfileId: string | null): void {
   const e = db.employees.find((x) => x.id === employeeId);
   if (!e) throw new Error('Employee not found');
+
+  // approved leave covers this day → the sheet shows a merged ON LEAVE cell
+  // (with the leave reference); the day is not markable
+  if (isOnApprovedLeave(db.leaveRequests, employeeId, date)) {
+    throw new Error('This employee is on approved leave on this date — the day is marked ON LEAVE automatically and cannot be edited');
+  }
 
   const trimmed = (value ?? '').trim();
   const prev = db.attendance.find((a) => a.employee_id === employeeId && a.date === date);
@@ -1040,7 +1047,14 @@ export const demoApi = {
    *  deleted rows are only HIDDEN, never removed, so both stay available
    *  for future reference. */
   async listEmployees(): Promise<EmployeeVM[]> {
-    return db.employees.filter(isRosterEmployee).map(attachEmployeeVM);
+    // ON LEAVE is computed, never stored: an active employee inside an
+    // approved leave period (start → end date) displays as on_leave — it
+    // appears exactly on the leave's first day and reverts automatically
+    // the day after the leave ends (lib/leave.ts).
+    return db.employees.filter(isRosterEmployee).map((e) => ({
+      ...attachEmployeeVM(e),
+      status: effectiveEmployeeStatus(e.status, db.leaveRequests, e.id),
+    }));
   },
 
   /** Archived employees — the Employees page "Cancelled / Deleted" status
@@ -1469,6 +1483,9 @@ export const demoApi = {
    *  cells one by one. */
   async bulkMarkAttendance(entries: BulkAttendanceEntry[]): Promise<void> {
     for (const entry of entries) {
+      // approved-leave days are never markable (merged ON LEAVE cell in the
+      // sheet) — the bulk batch skips them instead of failing
+      if (isOnApprovedLeave(db.leaveRequests, entry.employee_id, entry.date)) continue;
       await this.markAttendance(entry.employee_id, entry.date, entry.value);
     }
   },
@@ -1651,6 +1668,9 @@ export const demoApi = {
         currentSiteId: emp.current_site_id,
       });
       if ((siteOnDate ?? null) !== (link.site_id ?? null)) { skipped += 1; continue; }
+      // approved-leave days are never markable — the sheet shows them as the
+      // merged ON LEAVE cell, so the paper submit just skips them
+      if (isOnApprovedLeave(db.leaveRequests, emp.id, date)) { skipped += 1; continue; }
       try {
         markCore(emp.id, date, entry.value ?? '', link.created_by);
         applied += 1;
@@ -1780,11 +1800,16 @@ export const demoApi = {
       db.notifications.push({
         id: uid(), profile_id: r.created_by,
         title: `Leave Request ${approve ? 'Approved' : 'Rejected'}`,
-        message: `The leave request (${label}, ${r.total_days} day(s)) has been ${approve ? 'approved' : 'rejected'}.`,
+        message: approve
+          ? `The leave request (${label}, ${r.total_days} day(s)) has been approved. The employee shows as ON LEAVE from ${r.start_date} and their attendance during the leave is marked automatically (${leaveRef(r.id)}).`
+          : `The leave request (${label}, ${r.total_days} day(s)) has been rejected.`,
         type: 'request', read: false, is_hidden: false, created_at: nowISO(),
       });
     }
-    saveAndEmit(['leave_request', 'notification']);
+    // 'employee' is bumped too — the approval changes the employee's DISPLAYED
+    // status (on leave, computed from approved leaves) and the attendance
+    // sheet, so every page listing employees refetches
+    saveAndEmit(['leave_request', 'notification', 'employee', 'attendance']);
   },
 
   // ---- cancellation requests ------------------------------------------------------------

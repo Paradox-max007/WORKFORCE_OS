@@ -97,6 +97,9 @@ export interface NoticeLetterData {
   /** issuing company for the letterhead — the Site Settings company name
    *  (filled in by the PDF generator / WhatsApp sender when the caller omits it) */
   companyName?: string | null;
+  /** Emirates ID number from the employee's Legal / Documentation record —
+   *  shown in the letter's EMPLOYEE INFORMATION grid */
+  emiratesIdNumber?: string | null;
 }
 
 const fmtDay = (iso: string | null | undefined): string => {

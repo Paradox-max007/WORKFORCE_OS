@@ -370,7 +370,7 @@ export function DashboardPage() {
         return {
           site: s,
           total: emps.length,
-          active: emps.filter((e) => e.status === 'active').length,
+          active: emps.filter((e) => e.status === 'active' || e.status === 'on_leave').length,
           pending: emps.filter((e) => e.status === 'pending_deletion').length,
           leader: emps.find((e) => e.is_team_leader)?.full_name ?? null,
         };

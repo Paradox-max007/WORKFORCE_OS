@@ -7,6 +7,7 @@
 
 import { type RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase/client';
+import { effectiveEmployeeStatus, type LeaveLike } from '@/lib/leave';
 import {
   type AdminSiteAssignment,
   type Attendance,
@@ -718,18 +719,36 @@ export const prodApi = {
     // served by listCancelledEmployees / stay gone; both keep their records.
     // branch_name prefers the EXPLICIT employee branch (employee.branch_id)
     // and falls back to the owning branch of the current site.
-    const { data, error } = await sb().from('employee')
-      .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
-      .in('status', ['active', 'pending_deletion'])
-      .order('created_at');
-    assertOk(error);
-    return ((data ?? []) as unknown as {
+    //
+    // ON LEAVE is computed here (never stored): an active employee inside an
+    // approved leave period (start → end date) is returned with status
+    // 'on_leave' — see lib/leave.ts. The approved-leave ranges are fetched in
+    // the same round trip.
+    const [empRes, leaveRes] = await Promise.all([
+      sb().from('employee')
+        .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
+        .in('status', ['active', 'pending_deletion'])
+        .order('created_at'),
+      sb().from('leave_request')
+        .select('employee_id, status, start_date, end_date')
+        .eq('status', 'approved')
+        .eq('is_hidden', false),
+    ]);
+    assertOk(empRes.error);
+    assertOk(leaveRes.error);
+    const approvedLeaves = (leaveRes.data ?? []) as unknown as LeaveLike[];
+    return ((empRes.data ?? []) as unknown as {
       branch: { name: string } | null;
       site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null; camp: { name: string } | null;
       trade: { name: string } | null; card_type: { name: string } | null;
       [k: string]: unknown;
     }[]).map((row) => ({
       ...(row as unknown as EmployeeVM),
+      status: effectiveEmployeeStatus(
+        (row as unknown as EmployeeVM).status,
+        approvedLeaves,
+        (row as unknown as EmployeeVM).id,
+      ),
       site_name: row.site?.name ?? null,
       branch_name: row.branch?.name ?? row.site?.branch?.name ?? null,
       leader_site_name: row.leader_site?.name ?? null,

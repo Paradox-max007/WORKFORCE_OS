@@ -102,6 +102,7 @@ const hoursDecimalsFor = (n: number): 0 | 1 | 2 => {
 
 const STATUS_LABEL: Record<EmployeeStatus, string> = {
   active: 'Active',
+  on_leave: 'On Leave',
   pending_deletion: 'Pending Deletion',
   cancelled: 'Cancelled',
   deleted: 'Deleted',

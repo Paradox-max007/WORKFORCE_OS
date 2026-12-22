@@ -206,7 +206,12 @@ export function EmployeePage() {
         if (b !== branchFilter) return false;
       }
       if (!viewingCancelled && siteFilter !== 'all' && e.current_site_id !== siteFilter) return false;
-      if (statusFilter === 'active' && e.status !== 'active') return false;
+      // ON LEAVE is a computed status (approved leave covering today) — on-leave
+      // staff are still ACTIVE employees, so the Active filter keeps them; the
+      // dedicated filter narrows to them only. Working / Idle exclude them
+      // (someone on leave is neither at a site nor idle-for-assignment).
+      if (statusFilter === 'active' && e.status !== 'active' && e.status !== 'on_leave') return false;
+      if (statusFilter === 'on_leave' && e.status !== 'on_leave') return false;
       if (statusFilter === 'working' && (e.status !== 'active' || !e.current_site_id)) return false;
       if (statusFilter === 'idle' && (e.status !== 'active' || e.current_site_id)) return false;
       if (statusFilter === 'pending_deletion' && e.status !== 'pending_deletion') return false;
@@ -407,6 +412,7 @@ export function EmployeePage() {
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
             <SelectItem value="active">Active</SelectItem>
+            <SelectItem value="on_leave">On Leave</SelectItem>
             <SelectItem value="working">Currently Working</SelectItem>
             <SelectItem value="idle">Idle (No Site)</SelectItem>
             <SelectItem value="pending_deletion">Pending Deletion</SelectItem>

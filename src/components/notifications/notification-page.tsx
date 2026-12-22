@@ -14,7 +14,7 @@ import { motion } from 'framer-motion';
 import {
   Banknote, Bell, BellOff, CalendarCheck2, Check, CheckCheck, ChevronsUpDown,
   Download, FileDown, FileText, Inbox, Loader2, MessageCircle, Plus, Printer,
-  Send, TriangleAlert, UserX, X, Zap,
+  Search, Send, TriangleAlert, UserX, X, Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -46,11 +46,12 @@ import {
   sanitizeWhatsAppNumber,
   type NoticeKind, type NoticeLetterData, type TerminationNoticeBasis,
 } from '@/lib/notices';
+import { cancellationRef, leaveRef } from '@/lib/leave';
 import {
   LEAVE_TYPES,
-  type CancellationRequestVM, type EmployeeVM, type FineVM, type LeaveRequestInput,
-  type LeaveRequestVM, type LeaveType, type Notification, type TerminationLetterVM,
-  type WarningVM,
+  type CancellationRequestVM, type EmployeeVM, type FineVM, type LegalDocumentRecord,
+  type LeaveRequestInput, type LeaveRequestVM, type LeaveType, type Notification,
+  type TerminationLetterVM, type WarningVM,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useAppStore } from '@/store/app-store';
@@ -97,6 +98,20 @@ const inYearMonth = (iso: string, year: number, month: MonthFilter): boolean =>
 function MonoCode({ code }: { code: string }) {
   return (
     <span className="shrink-0 rounded-md border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+      {code}
+    </span>
+  );
+}
+
+/** Document reference chip (LEAVE-/CANC-/WARN-/TERM-/FINE-…) shown on every
+ *  card — the same code printed on the document itself, so a record can be
+ *  found again by typing it into the hub search. */
+function RefChip({ code, kind }: { code: string; kind?: string }) {
+  return (
+    <span
+      title={`Document reference: ${code}${kind ? ` — printed on the ${kind.toLowerCase()}` : ''}`}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-sky-600 dark:text-sky-400"
+    >
       {code}
     </span>
   );
@@ -640,11 +655,13 @@ function FineDialog({
 // Cards
 // ---------------------------------------------------------------------------
 function LeaveCard({
-  req, index, isSuperAdmin, onReview,
+  req, index, isSuperAdmin, employee, emiratesId, onReview,
 }: {
   req: LeaveRequestVM;
   index: number;
   isSuperAdmin: boolean;
+  employee: EmployeeVM | undefined;
+  emiratesId: string | null;
   onReview: (req: LeaveRequestVM, approve: boolean) => void;
 }) {
   return (
@@ -655,9 +672,10 @@ function LeaveCard({
       className="card-glow rounded-xl border bg-card p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="truncate text-sm font-semibold">{req.employee_name}</p>
           <MonoCode code={req.employee_code} />
+          <RefChip code={leaveRef(req.id)} kind="leave application" />
         </div>
         <RequestStatusBadge status={req.status} />
       </div>
@@ -681,22 +699,25 @@ function LeaveCard({
         <div className="flex items-center gap-1">
           <Button
             variant="ghost" size="icon" className={DOC_BTN}
-            title="Download PDF" aria-label="Download leave application PDF"
-            onClick={() => downloadLeavePdf(req)}
+            title="Download PDF"
+            aria-label="Download leave application PDF"
+            onClick={() => downloadLeavePdf(req, employee, emiratesId)}
           >
             <Download size={14} />
           </Button>
           <Button
             variant="ghost" size="icon" className={DOC_BTN}
-            title="Print" aria-label="Print leave application"
-            onClick={() => openLeavePrintWindow(req)}
+            title="Print"
+            aria-label="Print leave application"
+            onClick={() => openLeavePrintWindow(req, employee, emiratesId)}
           >
             <Printer size={14} />
           </Button>
           <Button
             variant="ghost" size="icon" className={DOC_BTN}
-            title="Share via WhatsApp" aria-label="Share leave application via WhatsApp"
-            onClick={() => { void shareLeaveViaWhatsApp(req); }}
+            title="Share via WhatsApp"
+            aria-label="Share leave application via WhatsApp"
+            onClick={() => { void shareLeaveViaWhatsApp(req, employee, emiratesId); }}
           >
             <MessageCircle size={14} />
           </Button>
@@ -740,9 +761,10 @@ function CancellationCard({
       className="card-glow rounded-xl border bg-card p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="truncate text-sm font-semibold">{req.employee_name}</p>
           <MonoCode code={req.employee_code} />
+          <RefChip code={cancellationRef(req.id)} kind="cancellation request" />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <EmployeeStatusBadge status={req.employee_status} />
@@ -809,11 +831,12 @@ function NoticeActions({ onDownload, onWhatsApp }: { onDownload: () => void; onW
 }
 
 function WarningCard({
-  warn, index, employee, onWhatsApp,
+  warn, index, employee, emiratesId, onWhatsApp,
 }: {
   warn: WarningVM;
   index: number;
   employee: EmployeeVM | undefined;
+  emiratesId: string | null;
   onWhatsApp: (data: NoticeLetterData) => void;
 }) {
   const letterData = (): NoticeLetterData | null => !employee ? null : {
@@ -825,6 +848,7 @@ function WarningCard({
     creatorName: warn.issued_by_name,
     isAuto: warn.is_auto_generated,
     absentDates: warn.absent_dates,
+    emiratesIdNumber: emiratesId,
   };
   return (
     <motion.div
@@ -834,9 +858,10 @@ function WarningCard({
       className="card-glow rounded-xl border bg-card p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="truncate text-sm font-semibold">{warn.employee_name}</p>
           <MonoCode code={warn.employee_code} />
+          <RefChip code={noticeRef('warning', warn.id)} kind="warning letter" />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {warn.is_auto_generated && (
@@ -880,11 +905,12 @@ function WarningCard({
 }
 
 function FineCard({
-  fine, index, employee, onWhatsApp,
+  fine, index, employee, emiratesId, onWhatsApp,
 }: {
   fine: FineVM;
   index: number;
   employee: EmployeeVM | undefined;
+  emiratesId: string | null;
   onWhatsApp: (data: NoticeLetterData) => void;
 }) {
   const letterData = (): NoticeLetterData | null => !employee ? null : {
@@ -895,6 +921,7 @@ function FineCard({
     createdAt: fine.created_at,
     creatorName: fine.issued_by_name,
     amount: fine.amount,
+    emiratesIdNumber: emiratesId,
   };
   return (
     <motion.div
@@ -904,9 +931,10 @@ function FineCard({
       className="card-glow rounded-xl border bg-card p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="truncate text-sm font-semibold">{fine.employee_name}</p>
           <MonoCode code={fine.employee_code} />
+          <RefChip code={noticeRef('fine', fine.id)} kind="fine notice" />
         </div>
         <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-500">
           <Banknote size={10} /> {fmtSar(fine.amount)}
@@ -966,11 +994,12 @@ interface NoticeDoc {
 }
 
 function NoticeDocumentCard({
-  doc, index, employee, onWhatsApp,
+  doc, index, employee, emiratesId, onWhatsApp,
 }: {
   doc: NoticeDoc;
   index: number;
   employee: EmployeeVM | undefined;
+  emiratesId: string | null;
   onWhatsApp: (data: NoticeLetterData) => void;
 }) {
   const letterData = (): NoticeLetterData | null => !employee ? null : {
@@ -985,6 +1014,7 @@ function NoticeDocumentCard({
     effectiveDate: doc.effectiveDate,
     noticeBasis: doc.noticeBasis,
     customBody: doc.customBody,
+    emiratesIdNumber: emiratesId,
   };
   const badge = KIND_BADGE[doc.kind];
   return (
@@ -1047,12 +1077,14 @@ function NoticeDocumentCard({
 // New Letter / Notice dialog (Warning Letter · Termination Letter · Fine Notice)
 // ---------------------------------------------------------------------------
 function NoticeCreateDialog({
-  open, onOpenChange, employees, creatorName, onWhatsApp,
+  open, onOpenChange, employees, creatorName, emiratesByEmployee, onWhatsApp,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   employees: EmployeeVM[];
   creatorName: string;
+  /** employee_id → Emirates ID number (from the Legal / Documentation record) */
+  emiratesByEmployee: Map<string, string | null>;
   onWhatsApp: (data: NoticeLetterData) => void;
 }) {
   const [kind, setKind] = useState<NoticeKind>('warning');
@@ -1120,6 +1152,7 @@ function NoticeCreateDialog({
           effectiveDate: kind === 'termination' ? effectiveDate : undefined,
           noticeBasis: kind === 'termination' ? noticeBasis : undefined,
           customBody: kind === 'termination' ? customBody.trim() || null : undefined,
+          emiratesIdNumber: emiratesByEmployee.get(employeeId) ?? null,
         };
         toast.success(`${noticeTitle(kind)} created${kind !== 'termination' ? (kind === 'fine' ? ' — fine issued' : ' — warning issued') : ''}`);
         if (download) downloadNoticePdf(letter);
@@ -1407,6 +1440,11 @@ export function NotificationPage() {
   const [terminationLetters, setTerminationLetters] = useState<TerminationLetterVM[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeVM[] | null>(null);
 
+  // HUB SEARCH — one box for every tab: finds a record by employee NAME,
+  // ID NUMBER, PASSPORT NUMBER or the document REFERENCE CODE
+  // (LEAVE-/CANC-/WARN-/TERM-/FINE-…) printed on the document
+  const [hubSearch, setHubSearch] = useState('');
+
   // Shared filters for the Requests tab (apply to both sub-lists)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [yearFilter, setYearFilter] = useState<number>(CURRENT_YEAR);
@@ -1422,6 +1460,9 @@ export function NotificationPage() {
   // Letters tab: document filter + WhatsApp send dialog payload
   const [letterFilter, setLetterFilter] = useState<NoticeKind | 'all'>('all');
   const [whatsapp, setWhatsapp] = useState<{ data: NoticeLetterData; nonce: number } | null>(null);
+  /** employee_id → Emirates ID number (Legal / Documentation records) —
+   *  printed on every letter's EMPLOYEE INFORMATION grid */
+  const [emiratesByEmployee, setEmiratesByEmployee] = useState<Map<string, string | null>>(new Map());
   /** open the WhatsApp send dialog — every open gets a fresh nonce so the
    *  keyed inner form remounts with prefilled state (no effect resets). The
    *  letterhead company (Site Settings → company name) is stamped on the
@@ -1445,7 +1486,7 @@ export function NotificationPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [notifs, unread, leaves, cancels, warns, fineRows, terms, emps] = await Promise.all([
+      const [notifs, unread, leaves, cancels, warns, fineRows, terms, emps, legalDocs] = await Promise.all([
         dataApi.listNotifications(),
         dataApi.getUnreadNotificationCount(),
         dataApi.listLeaveRequests(),
@@ -1454,6 +1495,9 @@ export function NotificationPage() {
         dataApi.listFines(),
         dataApi.listTerminationLetters(),
         dataApi.listEmployees(),
+        // Emirates ID numbers live on the Legal / Documentation records —
+        // fetched best-effort (letters still render with '—' without them)
+        dataApi.listLegalDocuments().catch((): LegalDocumentRecord[] => []),
       ]);
       if (cancelled) return;
       setNotifications(notifs);
@@ -1464,6 +1508,7 @@ export function NotificationPage() {
       setFines(fineRows);
       setTerminationLetters(terms);
       setEmployees(emps);
+      setEmiratesByEmployee(new Map(legalDocs.map((d) => [d.employee_id ?? '', d.emirates_id_number ?? null])));
     })().catch(() => {
       if (!cancelled) {
         setNotifications([]);
@@ -1522,12 +1567,42 @@ export function NotificationPage() {
       (statusFilter === 'all' || r.status === statusFilter) && inYearMonth(r.created_at, yearFilter, monthFilter)),
     [scopedCancellations, statusFilter, yearFilter, monthFilter]);
 
+  // ---- hub search — applies to EVERY tab -------------------------------------
+  // A record matches when the query hits the employee's full name, employee
+  // code, ID number, passport number OR one of the record's document
+  // reference codes (case-insensitive substring).
+  const q = hubSearch.trim().toLowerCase();
+  const employeeById = useMemo(() => new Map((employees ?? []).map((e) => [e.id, e])), [employees]);
+  const recordMatchesSearch = useCallback((employeeId: string, ...refs: string[]): boolean => {
+    if (!q) return true;
+    const emp = employeeById.get(employeeId);
+    const hay = [
+      emp?.full_name,
+      emp?.employee_code,
+      emp?.id_number,
+      emp?.passport_number,
+      ...refs,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  }, [q, employeeById]);
+
+  const searchedLeaves = useMemo(
+    () => filteredLeaves.filter((r) => recordMatchesSearch(r.employee_id, leaveRef(r.id))),
+    [filteredLeaves, recordMatchesSearch]);
+  const searchedCancellations = useMemo(
+    () => filteredCancellations.filter((r) => recordMatchesSearch(r.employee_id, cancellationRef(r.id))),
+    [filteredCancellations, recordMatchesSearch]);
+  const searchedWarnings = useMemo(
+    () => scopedWarnings.filter((w) => recordMatchesSearch(w.employee_id, noticeRef('warning', w.id))),
+    [scopedWarnings, recordMatchesSearch]);
+  const searchedFines = useMemo(
+    () => scopedFines.filter((f) => recordMatchesSearch(f.employee_id, noticeRef('fine', f.id))),
+    [scopedFines, recordMatchesSearch]);
+
   const stripItems = useMemo(() => {
     const dismissed = new Set(dismissedIds);
     return (notifications ?? []).filter((n) => !dismissed.has(n.id)).slice(0, 8);
   }, [notifications, dismissedIds]);
-
-  const employeeById = useMemo(() => new Map((employees ?? []).map((e) => [e.id, e])), [employees]);
 
   // unified Letters tab feed — every formal document, newest first
   // (branch-scoped: a normal admin only sees their branches' employees)
@@ -1561,10 +1636,11 @@ export function NotificationPage() {
     return docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [scopedWarnings, scopedFines, scopedTerminationLetters]);
 
-  const filteredDocs = useMemo(
-    () => letterFilter === 'all' ? noticeDocs : noticeDocs.filter((d) => d.kind === letterFilter),
-    [noticeDocs, letterFilter],
-  );
+  // Letters feed narrowed by the document-kind filter + the hub search
+  const searchedDocs = useMemo(
+    () => (letterFilter === 'all' ? noticeDocs : noticeDocs.filter((d) => d.kind === letterFilter))
+      .filter((d) => recordMatchesSearch(d.employeeId, noticeRef(d.kind, d.recordId))),
+    [noticeDocs, letterFilter, recordMatchesSearch]);
 
   // ---- handlers ----------------------------------------------------------------
   const handleMarkAllRead = async () => {
@@ -1698,6 +1774,44 @@ export function NotificationPage() {
       </motion.section>
 
       {/* ------------------------------------------------------------------ */}
+      {/* Hub search — finds any record on any tab                          */}
+      {/* ------------------------------------------------------------------ */}
+      <motion.section
+        aria-label="Search records"
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.03 }}
+        className="card-glow rounded-xl border bg-card p-3.5"
+      >
+        <div className="relative">
+          <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={hubSearch}
+            onChange={(e) => setHubSearch(e.target.value)}
+            placeholder="Search any record — employee name, ID number, passport number or reference code (LEAVE-…, CANC-…, WARN-…, TERM-…, FINE-…)"
+            className="h-11 bg-background pl-9 pr-10 text-sm"
+            aria-label="Search records by employee name, ID number, passport number or reference code"
+          />
+          {hubSearch && (
+            <button
+              type="button"
+              onClick={() => setHubSearch('')}
+              aria-label="Clear search"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        {q && (
+          <p className="mt-2 px-1 text-[11px] text-muted-foreground">
+            Searching every tab — leave requests, cancellations, letters, warnings and fines — by employee
+            name, ID / passport number or document reference.
+          </p>
+        )}
+      </motion.section>
+
+      {/* ------------------------------------------------------------------ */}
       {/* Main tabs: Requests / Warnings / Fines                               */}
       {/* ------------------------------------------------------------------ */}
       <Tabs value={activeTab} onValueChange={(v) => navigateToNotifications(v as 'requests' | 'warnings' | 'fines' | 'letters')} className="w-full">
@@ -1780,8 +1894,8 @@ export function NotificationPage() {
               <TabsContent value="leave" className="mt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-muted-foreground">
-                    {filteredLeaves.length} leave request(s){' '}
-                    {(statusFilter !== 'all' || monthFilter !== 'all') && <span>matching the current filters</span>}
+                    {searchedLeaves.length} leave request(s){' '}
+                    {(statusFilter !== 'all' || monthFilter !== 'all' || q) && <span>matching the current filters</span>}
                   </p>
                   <Button size="sm" onClick={() => setLeaveOpen(true)}>
                     <Plus size={14} /> New Leave Request
@@ -1790,19 +1904,21 @@ export function NotificationPage() {
                 <div className="mt-3 max-h-[600px] space-y-3 overflow-y-auto pr-1">
                   {leaveRequests === null ? (
                     <SkeletonRows rows={4} />
-                  ) : filteredLeaves.length === 0 ? (
+                  ) : searchedLeaves.length === 0 ? (
                     <EmptyState
                       icon={<CalendarCheck2 size={22} />}
                       title="No leave requests"
                       description="No leave requests match the filters above. Adjust them, or submit a new request to get started."
                     />
                   ) : (
-                    filteredLeaves.map((req, i) => (
+                    searchedLeaves.map((req, i) => (
                       <LeaveCard
                         key={req.id}
                         req={req}
                         index={i}
                         isSuperAdmin={isSuperAdmin}
+                        employee={employeeById.get(req.employee_id)}
+                        emiratesId={emiratesByEmployee.get(req.employee_id) ?? null}
                         onReview={(r, approve) => setLeaveReview({ req: r, approve })}
                       />
                     ))
@@ -1814,8 +1930,8 @@ export function NotificationPage() {
               <TabsContent value="cancellations" className="mt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-muted-foreground">
-                    {filteredCancellations.length} cancellation request(s){' '}
-                    {(statusFilter !== 'all' || monthFilter !== 'all') && <span>matching the current filters</span>}
+                    {searchedCancellations.length} cancellation request(s){' '}
+                    {(statusFilter !== 'all' || monthFilter !== 'all' || q) && <span>matching the current filters</span>}
                   </p>
                   <Button size="sm" onClick={() => setCancelOpen(true)}>
                     <Plus size={14} /> New Cancellation Request
@@ -1824,14 +1940,14 @@ export function NotificationPage() {
                 <div className="mt-3 max-h-[600px] space-y-3 overflow-y-auto pr-1">
                   {cancellations === null ? (
                     <SkeletonRows rows={4} />
-                  ) : filteredCancellations.length === 0 ? (
+                  ) : searchedCancellations.length === 0 ? (
                     <EmptyState
                       icon={<UserX size={22} />}
                       title="No cancellation requests"
                       description="No cancellation requests match the filters above. Adjust them, or submit a new request to get started."
                     />
                   ) : (
-                    filteredCancellations.map((req, i) => (
+                    searchedCancellations.map((req, i) => (
                       <CancellationCard
                         key={req.id}
                         req={req}
@@ -1885,21 +2001,24 @@ export function NotificationPage() {
             </div>
 
             <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-1">
-              {filteredDocs === null || warnings === null || fines === null ? (
+              {warnings === null || fines === null || terminationLetters === null ? (
                 <SkeletonRows rows={3} />
-              ) : filteredDocs.length === 0 ? (
+              ) : searchedDocs.length === 0 ? (
                 <EmptyState
                   icon={<FileText size={22} />}
-                  title="No letters or notices yet"
-                  description="Create a Warning Letter, Termination Letter or Fine Notice — issued warnings and fines also appear here automatically."
+                  title="No letters or notices found"
+                  description={q
+                    ? `Nothing matches "${hubSearch.trim()}" — try the employee name, ID/passport number or the document reference (WARN-…, TERM-…, FINE-…).`
+                    : 'Create a Warning Letter, Termination Letter or Fine Notice — issued warnings and fines also appear here automatically.'}
                 />
               ) : (
-                filteredDocs.map((doc, i) => (
+                searchedDocs.map((doc, i) => (
                   <NoticeDocumentCard
                     key={`${doc.kind}-${doc.recordId}`}
                     doc={doc}
                     index={i}
                     employee={employeeById.get(doc.employeeId)}
+                    emiratesId={emiratesByEmployee.get(doc.employeeId) ?? null}
                     onWhatsApp={openWhatsApp}
                   />
                 ))
@@ -1929,19 +2048,22 @@ export function NotificationPage() {
             <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-1">
               {warnings === null ? (
                 <SkeletonRows />
-              ) : scopedWarnings.length === 0 ? (
+              ) : searchedWarnings.length === 0 ? (
                 <EmptyState
                   icon={<TriangleAlert size={22} />}
-                  title="No warnings issued"
-                  description="No warnings have been issued yet. Auto-warnings appear here after 3+ consecutive absences."
+                  title="No warnings found"
+                  description={q
+                    ? `Nothing matches "${hubSearch.trim()}" — try the employee name, ID/passport number or the warning letter reference (WARN-…).`
+                    : 'No warnings have been issued yet. Auto-warnings appear here after 3+ consecutive absences.'}
                 />
               ) : (
-                scopedWarnings.map((w, i) => (
+                searchedWarnings.map((w, i) => (
                   <WarningCard
                     key={w.id}
                     warn={w}
                     index={i}
                     employee={employeeById.get(w.employee_id)}
+                    emiratesId={emiratesByEmployee.get(w.employee_id) ?? null}
                     onWhatsApp={openWhatsApp}
                   />
                 ))
@@ -1971,19 +2093,22 @@ export function NotificationPage() {
             <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-1">
               {fines === null ? (
                 <SkeletonRows />
-              ) : scopedFines.length === 0 ? (
+              ) : searchedFines.length === 0 ? (
                 <EmptyState
                   icon={<Banknote size={22} />}
-                  title="No fines issued"
-                  description="No fines have been issued yet. Issue a fine to see it appear in this live feed."
+                  title="No fines found"
+                  description={q
+                    ? `Nothing matches "${hubSearch.trim()}" — try the employee name, ID/passport number or the fine notice reference (FINE-…).`
+                    : 'No fines have been issued yet. Issue a fine to see it appear in this live feed.'}
                 />
               ) : (
-                scopedFines.map((f, i) => (
+                searchedFines.map((f, i) => (
                   <FineCard
                     key={f.id}
                     fine={f}
                     index={i}
                     employee={employeeById.get(f.employee_id)}
+                    emiratesId={emiratesByEmployee.get(f.employee_id) ?? null}
                     onWhatsApp={openWhatsApp}
                   />
                 ))
@@ -2092,6 +2217,7 @@ export function NotificationPage() {
         onOpenChange={setNoticeOpen}
         employees={activeEmployees}
         creatorName={user?.name ?? 'System'}
+        emiratesByEmployee={emiratesByEmployee}
         onWhatsApp={openWhatsApp}
       />
       <WhatsAppSendDialog

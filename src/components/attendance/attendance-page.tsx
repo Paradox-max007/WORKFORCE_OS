@@ -29,6 +29,11 @@
 //   The printable per-site sheet simply lists them under their current site,
 //   alphabetically.
 // • Each row shows the employee's TRADE (position) next to their ID.
+// • APPROVED LEAVE runs render as ONE merged, non-editable "ON LEAVE" cell
+//   carrying the leave application's reference code (LEAVE-XXXXXXXX) — from
+//   the leave's start date onwards the days are blocked from marking, and
+//   leave-covered days never count as hours or absences. The employee's
+//   displayed status is ON LEAVE for the same period (computed — lib/leave.ts).
 // • Right side: TOTAL HOURS (sum of the row's cells) + ABSENCES count.
 // • Normal admins only see — and can only mark — the sites assigned to them
 //   by a super admin (Admin Management → Site Access).
@@ -50,10 +55,10 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeftRight, Building2, CalendarCheck, CalendarDays, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, GitBranch, Link2, Loader2, Lock, MapPin, MessageCircle, Search, Send, Shield,
+  ArrowLeftRight, Building2, CalendarCheck, CalendarDays, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, GitBranch, Link2, Loader2, Lock, MapPin, MessageCircle, Plane, Search, Send, Shield,
   Tent, Unlock, UserCheck, UserPlus, UserX, Users, X, Zap,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { EmployeeCombobox } from '@/components/shared/employee-combobox';
 import { EmptyState, SectionTitle, SkeletonRows } from '@/components/shared/primitives';
@@ -70,6 +75,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { dataApi } from '@/lib/data';
 import { initials } from '@/lib/format';
 import { gridCellKeyDown, type GridNavConfig } from '@/lib/grid-nav';
+import { approvedLeaveRunsInMonth, type MonthLeaveRun } from '@/lib/leave';
 import {
   buildMonthTimeline,
   getEmployeeSiteForDate,
@@ -82,7 +88,7 @@ import { cn } from '@/lib/utils';
 import { menuAllows } from '@/lib/menus';
 import type {
   AdminSiteAssignment, Attendance, AttendanceShareLink, BranchWithCount,
-  BulkAttendanceEntry, EmployeeInput, EmployeeVM, SiteTransfer, SiteWithCount,
+  BulkAttendanceEntry, EmployeeInput, EmployeeVM, LeaveRequestVM, SiteTransfer, SiteWithCount,
 } from '@/lib/types';
 import { useAuthStore } from '@/store/auth-store';
 import { useRealtimeVersion } from '@/store/realtime';
@@ -248,7 +254,7 @@ interface BranchSectionGroup {
 // Page
 // ---------------------------------------------------------------------------
 export function AttendancePage() {
-  const realtimeVersion = useRealtimeVersion(['attendance', 'employee', 'site', 'camp', 'admin_site', 'site_transfer', 'profiles', 'attendance_share_link', 'branch', 'admin_branch']);
+  const realtimeVersion = useRealtimeVersion(['attendance', 'employee', 'site', 'camp', 'admin_site', 'site_transfer', 'profiles', 'attendance_share_link', 'branch', 'admin_branch', 'leave_request', 'cancellation_request']);
   const user = useAuthStore((s) => s.user);
   const isSuperAdmin = user?.role === 'super_admin';
 
@@ -260,6 +266,9 @@ export function AttendancePage() {
   const [sites, setSites] = useState<SiteWithCount[] | null>(null);
   const [transfers, setTransfers] = useState<SiteTransfer[] | null>(null);
   const [records, setRecords] = useState<Attendance[] | null>(null);
+  // approved leave applications — every covered day renders as ONE merged
+  // "ON LEAVE · LEAVE-…" cell and is blocked from marking (lib/leave.ts)
+  const [leaves, setLeaves] = useState<LeaveRequestVM[] | null>(null);
   // branches: for SUPER ADMONS this is every branch (the collapsible sheet
   // grouping); for normal admins listBranches returns only their GRANTED
   // branches — their sites join the effective scoping below
@@ -329,17 +338,19 @@ export function AttendancePage() {
     let cancelled = false;
     (async () => {
       try {
-        const [emps, sts, trs, asg, brs] = await Promise.all([
+        const [emps, sts, trs, asg, brs, lvs] = await Promise.all([
           dataApi.listEmployees(), dataApi.listSites(), dataApi.listSiteTransfers(),
           // marker assignments are cosmetic for the drill-down — never block
           // the sheet if this call fails
           dataApi.listAdminSiteAssignments().catch(() => [] as AdminSiteAssignment[]),
           // branches power the super-admin grouping AND the admin branch grants
           dataApi.listBranches().catch(() => [] as BranchWithCount[]),
+          // approved leaves drive the merged ON LEAVE cells — best effort too
+          dataApi.listLeaveRequests().catch(() => [] as LeaveRequestVM[]),
         ]);
         if (!cancelled) {
           setEmployees(emps); setSites(sts); setTransfers(trs);
-          setAdminAssignments(asg); setBranches(brs);
+          setAdminAssignments(asg); setBranches(brs); setLeaves(lvs);
         }
       } catch (err) {
         if (!cancelled) {
@@ -498,6 +509,45 @@ export function AttendancePage() {
     }
     return map;
   }, [employees, transfers, recordsByEmployee, year, month]);
+
+  // ---- approved-leave runs for the viewed month -----------------------------
+  // Every APPROVED leave that overlaps the month becomes one merged, locked
+  // "ON LEAVE · LEAVE-XXXXXXXX" cell in the employee's row (whatever site they
+  // were working at — the leave covers them all), and leave days are excluded
+  // from the row totals (an employee on approved leave is never absent).
+  const leaveRunsByEmp = useMemo(() => {
+    const map = new Map<string, MonthLeaveRun[]>();
+    for (const emp of employees ?? []) {
+      const runs = approvedLeaveRunsInMonth(leaves ?? [], emp.id, year, month);
+      if (runs.length > 0) map.set(emp.id, runs);
+    }
+    return map;
+  }, [employees, leaves, year, month]);
+
+  const isLeaveDay = useCallback((empId: string, date: string): boolean => {
+    const runs = leaveRunsByEmp.get(empId);
+    if (!runs) return false;
+    const day = Number(date.slice(8, 10));
+    return runs.some((r) => day >= r.fromDay && day <= r.toDay);
+  }, [leaveRunsByEmp]);
+
+  /** split a day span into chunks — leave runs become merged cells, the rest
+   *  stays as individual editable day cells (or site-label merged cells) */
+  const chunkSegment = useCallback((empId: string, fromDay: number, toDay: number) => {
+    const runs = leaveRunsByEmp.get(empId) ?? [];
+    const chunks: { kind: 'days' | 'leave'; from: number; to: number; run?: MonthLeaveRun }[] = [];
+    let cursor = fromDay;
+    for (const run of runs) {
+      if (run.toDay < cursor || run.fromDay > toDay) continue;
+      const start = Math.max(run.fromDay, cursor);
+      if (start > cursor) chunks.push({ kind: 'days', from: cursor, to: start - 1 });
+      const end = Math.min(run.toDay, toDay);
+      chunks.push({ kind: 'leave', from: start, to: end, run });
+      cursor = end + 1;
+    }
+    if (cursor <= toDay) chunks.push({ kind: 'days', from: cursor, to: toDay });
+    return chunks;
+  }, [leaveRunsByEmp]);
 
   // ---- scoped crew (admins → their assigned sites only; super admins → all) ---
   // Timeline-aware: a normal admin sees every employee who spent ANY day of the
@@ -723,6 +773,12 @@ export function AttendancePage() {
     const raw = edits[key];
     if (raw === undefined) return; // untouched
 
+    // approved leave covers this day — the merged ON LEAVE cell owns it
+    if (isLeaveDay(empId, date)) {
+      setEdits((prev) => { const n = { ...prev }; delete n[key]; return n; });
+      return;
+    }
+
     const current = recordToText(recordMap.get(key));
     if (raw === current) { // no change → drop local edit
       setEdits((prev) => { const n = { ...prev }; delete n[key]; return n; });
@@ -771,11 +827,14 @@ export function AttendancePage() {
   };
 
   // ---- row totals (TOTAL HOURS + ABSENCES) ---------------------------------------
+  // Leave-covered days are skipped: the merged ON LEAVE cell replaces them,
+  // so their stored marks (if any) never surface as hours or absences.
   const rowTotals = (empId: string): { hours: number; absents: number } => {
     let hours = 0;
     let absents = 0;
     for (let d = 1; d <= days; d++) {
       const date = ymd(year, month, d);
+      if (isLeaveDay(empId, date)) continue;
       const parsed = parseCell(cellText(empId, date));
       if (parsed.kind === 'hours') hours += parsed.hours ?? 0;
       if (parsed.kind === 'absent') absents += 1;
@@ -790,7 +849,9 @@ export function AttendancePage() {
     const segs = timelines.get(empId)?.segments ?? null;
     let total = 0;
     const addDay = (d: number) => {
-      const parsed = parseCell(cellText(empId, ymd(year, month, d)));
+      const date = ymd(year, month, d);
+      if (isLeaveDay(empId, date)) return;
+      const parsed = parseCell(cellText(empId, date));
       if (parsed.kind === 'hours') total += parsed.hours ?? 0;
     };
     if (!segs) {
@@ -814,7 +875,9 @@ export function AttendancePage() {
     let present = 0;
     let absent = 0;
     const addDay = (d: number) => {
-      const parsed = parseCell(cellText(empId, ymd(year, month, d)));
+      const date = ymd(year, month, d);
+      if (isLeaveDay(empId, date)) return;
+      const parsed = parseCell(cellText(empId, date));
       if (parsed.kind === 'absent') absent += 1;
       else if (parsed.kind === 'hours' || parsed.kind === 'text') present += 1;
     };
@@ -921,6 +984,9 @@ export function AttendancePage() {
         currentSiteId: e.current_site_id,
       });
     const arr = scoped.filter((e) => {
+      // employees on approved leave that day are excluded — their day is the
+      // merged ON LEAVE cell and is not bulk-markable
+      if (isLeaveDay(e.id, bulkDate)) return false;
       if (bulkSite === 'all') {
         if (effectiveSiteIds === null) return true; // super admin → everyone
         const s = siteOnDay(e);
@@ -930,7 +996,7 @@ export function AttendancePage() {
       return siteOnDay(e) === want;
     });
     return [...arr].sort((a, b) => a.full_name.localeCompare(b.full_name));
-  }, [scoped, bulkSite, bulkDate, transfers, recordsByEmployee, effectiveSiteIds]);
+  }, [scoped, bulkSite, bulkDate, transfers, recordsByEmployee, effectiveSiteIds, isLeaveDay]);
 
   // prefill whenever the dialog opens, the date changes or fresh records arrive
   useEffect(() => {
@@ -1359,6 +1425,8 @@ export function AttendancePage() {
                   const totals = rowTotals(emp.id);
                   const tl = timelines.get(emp.id);
                   const moved = tl?.transferred ?? false;
+                  // any approved-leave run this month → sky plane icon on the name
+                  const empOnLeave = leaveRunsByEmp.has(emp.id);
                   // segment matching the section's site (or idle) → editable day
                   // cells; every other segment → ONE merged cell with the site name
                   const homeKey: string | null = section.isIdle ? null : section.key;
@@ -1401,6 +1469,14 @@ export function AttendancePage() {
                                   <ArrowLeftRight size={9} className="inline" />
                                 </span>
                               )}
+                              {empOnLeave && (
+                                <span
+                                  className="ml-1 inline-block align-middle text-sky-500"
+                                  title="On approved leave (part of) this month — see the merged ON LEAVE cell for the exact dates and reference"
+                                >
+                                  <Plane size={9} className="inline" />
+                                </span>
+                              )}
                             </p>
                             <p className="truncate font-mono text-[9px] leading-tight text-muted-foreground">{emp.employee_code}</p>
                           </div>
@@ -1419,37 +1495,87 @@ export function AttendancePage() {
                         </span>
                       </td>
                       {/* days — one editable cell per day for the segment(s) at this
-                          site; moved-away segments merge into one labelled cell */}
+                          site; moved-away segments merge into one labelled cell;
+                          APPROVED LEAVE runs (any site) merge into a locked
+                          "ON LEAVE · LEAVE-…" cell with the application ref */}
                       {segs.map((seg, si) => {
                         const isHome = (seg.siteId ?? null) === homeKey;
                         if (isHome) {
                           const cells: ReactNode[] = [];
-                          for (let d = seg.fromDay; d <= seg.toDay; d++) {
-                            cells.push(renderDayCell(emp, ymd(year, month, d), moved));
+                          for (const chunk of chunkSegment(emp.id, seg.fromDay, seg.toDay)) {
+                            if (chunk.kind === 'leave') {
+                              const run = chunk.run!;
+                              cells.push(
+                                <td
+                                  key={`leave-${si}-${chunk.from}`}
+                                  colSpan={chunk.to - chunk.from + 1}
+                                  className="border-x border-b border-foreground/15 bg-sky-500/[0.08] p-0"
+                                >
+                                  <div
+                                    className="flex h-8 items-center justify-center gap-1 px-1"
+                                    title={`ON APPROVED LEAVE — ${run.leaveType} · ${formatDatePretty(run.start_date)} → ${formatDatePretty(run.end_date)} · ${run.ref}`}
+                                  >
+                                    <Plane size={10} className="shrink-0 text-sky-500" />
+                                    <span className="truncate text-[9px] font-semibold italic uppercase tracking-wide text-sky-600 dark:text-sky-400">
+                                      On Leave · {run.ref}
+                                    </span>
+                                  </div>
+                                </td>,
+                              );
+                            } else {
+                              for (let d = chunk.from; d <= chunk.to; d++) {
+                                cells.push(renderDayCell(emp, ymd(year, month, d), moved));
+                              }
+                            }
                           }
                           return <Fragment key={`seg-${si}`}>{cells}</Fragment>;
                         }
-                        const span = seg.toDay - seg.fromDay + 1;
-                        const label = siteNameOf(seg.siteId);
-                        // leading segment = where they came from; later = where they moved to
-                        const tooltip = si === 0
-                          ? `Was at ${label} until ${formatDatePretty(ymd(year, month, segs[si + 1]?.fromDay ?? days))}`
-                          : `Moved to ${label} on ${formatDatePretty(ymd(year, month, seg.fromDay))}`;
-                        return (
-                          <td
-                            key={`seg-${si}`}
-                            colSpan={span}
-                            className="border-x border-b border-foreground/15 bg-brand/[0.08] p-0"
-                          >
-                            <div
-                              className="flex h-8 items-center justify-center gap-1 px-1"
-                              title={tooltip}
-                            >
-                              <ArrowLeftRight size={10} className="shrink-0 text-brand" />
-                              <span className="truncate text-[10px] font-semibold italic text-brand">{label}</span>
-                            </div>
-                          </td>
-                        );
+                        // moved-away segment — split around leave runs, then
+                        // merge the remaining day spans into site-label cells
+                        const cells: ReactNode[] = [];
+                        let segIdx = 0;
+                        for (const chunk of chunkSegment(emp.id, seg.fromDay, seg.toDay)) {
+                          if (chunk.kind === 'leave') {
+                            const run = chunk.run!;
+                            cells.push(
+                              <td
+                                key={`mseg-${si}-leave-${segIdx++}`}
+                                colSpan={chunk.to - chunk.from + 1}
+                                className="border-x border-b border-foreground/15 bg-sky-500/[0.08] p-0"
+                              >
+                                <div
+                                  className="flex h-8 items-center justify-center gap-1 px-1"
+                                  title={`ON APPROVED LEAVE — ${run.leaveType} · ${formatDatePretty(run.start_date)} → ${formatDatePretty(run.end_date)} · ${run.ref}`}
+                                >
+                                  <Plane size={10} className="shrink-0 text-sky-500" />
+                                  <span className="truncate text-[9px] font-semibold italic uppercase tracking-wide text-sky-600 dark:text-sky-400">
+                                    On Leave · {run.ref}
+                                  </span>
+                                </div>
+                              </td>,
+                            );
+                          } else {
+                            const span = chunk.to - chunk.from + 1;
+                            const label = siteNameOf(seg.siteId);
+                            const tooltip = `At ${label} · ${MONTH_NAMES[month - 1]} ${chunk.from}–${chunk.to}`;
+                            cells.push(
+                              <td
+                                key={`mseg-${si}-${segIdx++}`}
+                                colSpan={span}
+                                className="border-x border-b border-foreground/15 bg-brand/[0.08] p-0"
+                              >
+                                <div
+                                  className="flex h-8 items-center justify-center gap-1 px-1"
+                                  title={tooltip}
+                                >
+                                  <ArrowLeftRight size={10} className="shrink-0 text-brand" />
+                                  <span className="truncate text-[10px] font-semibold italic text-brand">{label}</span>
+                                </div>
+                              </td>,
+                            );
+                          }
+                        }
+                        return <Fragment key={`seg-${si}`}>{cells}</Fragment>;
                       })}
                       {/* Total hours (pins right from lg up) */}
                       <td className="lg:sticky lg:right-[48px] z-10 border-x border-b border-foreground/15 bg-card px-1 py-1.5 text-center">
@@ -1991,23 +2117,32 @@ export function AttendancePage() {
                 const sun = isSunday(date);
                 const value = cellText(calendarEmployee.id, date);
                 const parsed = parseCell(value);
+                const onLeave = isLeaveDay(calendarEmployee.id, date);
+                const leaveRun = (leaveRunsByEmp.get(calendarEmployee.id) ?? []).find((r) => d >= r.fromDay && d <= r.toDay);
                 return (
                   <Popover key={d}>
                     <PopoverTrigger asChild>
                       <button
-                        disabled={future}
+                        disabled={future || onLeave}
+                        title={onLeave && leaveRun ? `On approved leave (${leaveRun.leaveType}) · ${leaveRun.ref}` : undefined}
                         className={cn(
                           'group relative flex h-16 flex-col items-center justify-center rounded-lg border text-sm transition-all',
                           future
                             ? 'cursor-not-allowed border-dashed opacity-40'
                             : 'hover:border-brand/50 hover:shadow-[0_4px_16px_-6px_var(--glow)]',
-                          sun && 'border-rose-500/20 bg-rose-500/[0.05]',
-                          !future && !sun && 'bg-card',
+                          onLeave && 'cursor-not-allowed border-sky-500/30 bg-sky-500/[0.08]',
+                          sun && !onLeave && 'border-rose-500/20 bg-rose-500/[0.05]',
+                          !future && !sun && !onLeave && 'bg-card',
                           date === today && 'ring-2 ring-brand/50',
                         )}
                       >
                         <span className="absolute left-1.5 top-1 text-[10px] text-muted-foreground">{d}</span>
-                        {parsed.kind === 'absent' ? (
+                        {onLeave ? (
+                          <span className="flex flex-col items-center gap-0.5 px-0.5">
+                            <Plane size={14} className="text-sky-500" />
+                            <span className="max-w-full truncate text-[8px] font-semibold uppercase tracking-wide text-sky-600 dark:text-sky-400">On Leave</span>
+                          </span>
+                        ) : parsed.kind === 'absent' ? (
                           <span className="text-lg font-bold text-rose-500">A</span>
                         ) : parsed.kind === 'hours' ? (
                           <span className="text-base font-semibold tabular-nums text-emerald-500">{parsed.hours}h</span>
@@ -2018,41 +2153,43 @@ export function AttendancePage() {
                         )}
                       </button>
                     </PopoverTrigger>
-                    <PopoverContent className="w-56 p-3" align="center">
-                      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        {calendarEmployee.full_name} · {date}{sun ? ' (Sunday)' : ''}
-                      </p>
-                      <Input
-                        autoFocus
-                        value={value}
-                        disabled={future}
-                        placeholder="Hours, A or free text"
-                        onChange={(e) => setCell(calendarEmployee.id, date, e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                        onBlur={() => commitCell(calendarEmployee.id, date)}
-                        className="h-9 text-center font-semibold tabular-nums"
-                      />
-                      <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
-                        Only <b className="text-rose-500">A</b> counts as absent — any other free text is saved as a day marker.
-                      </p>
-                      <div className="mt-2 grid grid-cols-4 gap-1">
-                        {['8', '10', '12'].map((h) => (
-                          <Button key={h} variant="outline" size="sm" className="h-7 px-0 text-xs" onClick={() => { setCell(calendarEmployee.id, date, h); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}>
-                            {h}h
+                    {!onLeave && (
+                      <PopoverContent className="w-56 p-3" align="center">
+                        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          {calendarEmployee.full_name} · {date}{sun ? ' (Sunday)' : ''}
+                        </p>
+                        <Input
+                          autoFocus
+                          value={value}
+                          disabled={future}
+                          placeholder="Hours, A or free text"
+                          onChange={(e) => setCell(calendarEmployee.id, date, e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                          onBlur={() => commitCell(calendarEmployee.id, date)}
+                          className="h-9 text-center font-semibold tabular-nums"
+                        />
+                        <p className="mt-1.5 text-[10px] leading-snug text-muted-foreground">
+                          Only <b className="text-rose-500">A</b> counts as absent — any other free text is saved as a day marker.
+                        </p>
+                        <div className="mt-2 grid grid-cols-4 gap-1">
+                          {['8', '10', '12'].map((h) => (
+                            <Button key={h} variant="outline" size="sm" className="h-7 px-0 text-xs" onClick={() => { setCell(calendarEmployee.id, date, h); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}>
+                              {h}h
+                            </Button>
+                          ))}
+                          <Button variant="outline" size="sm" className="h-7 px-0 text-xs font-bold text-rose-500" onClick={() => { setCell(calendarEmployee.id, date, 'A'); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}>
+                            A
                           </Button>
-                        ))}
-                        <Button variant="outline" size="sm" className="h-7 px-0 text-xs font-bold text-rose-500" onClick={() => { setCell(calendarEmployee.id, date, 'A'); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}>
-                          A
+                        </div>
+                        <Button
+                          variant="ghost" size="sm"
+                          className="mt-1.5 w-full text-xs text-muted-foreground"
+                          onClick={() => { setCell(calendarEmployee.id, date, ''); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}
+                        >
+                          Clear day
                         </Button>
-                      </div>
-                      <Button
-                        variant="ghost" size="sm"
-                        className="mt-1.5 w-full text-xs text-muted-foreground"
-                        onClick={() => { setCell(calendarEmployee.id, date, ''); setTimeout(() => commitCell(calendarEmployee.id, date), 0); }}
-                      >
-                        Clear day
-                      </Button>
-                    </PopoverContent>
+                      </PopoverContent>
+                    )}
                   </Popover>
                 );
               })}

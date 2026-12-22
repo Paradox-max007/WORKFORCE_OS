@@ -81,8 +81,11 @@ export interface CampWithCount extends Camp {
 
 /** 'cancelled' = removed from the roster via an approved Cancellation
  *  Request — the employee stays in the Cancelled list with ALL past records
- *  (attendance, salary, advances, uniforms…) kept for future reference. */
-export type EmployeeStatus = 'active' | 'pending_deletion' | 'deleted' | 'cancelled';
+ *  (attendance, salary, advances, uniforms…) kept for future reference.
+ *  ON LEAVE is a COMPUTED status: an active employee inside an approved
+ *  leave period (start date → end date) displays as on_leave — see
+ *  lib/leave.ts effectiveEmployeeStatus(). It is never stored. */
+export type EmployeeStatus = 'active' | 'on_leave' | 'pending_deletion' | 'deleted' | 'cancelled';
 export type DocumentStatus = 'Valid' | 'Expired' | 'N/A';
 
 /** A manpower / contracting company employees work under (its own table). */

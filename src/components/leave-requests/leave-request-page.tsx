@@ -36,7 +36,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { dataApi } from '@/lib/data';
 import { fmtDate, initials } from '@/lib/format';
 import { downloadLeavePdf, openLeavePrintWindow, shareLeaveViaWhatsApp } from '@/lib/pdf';
-import { LEAVE_TYPES, type EmployeeVM, type LeaveRequestVM, type LeaveType } from '@/lib/types';
+import { LEAVE_TYPES, type EmployeeVM, type LegalDocumentRecord, type LeaveRequestVM, type LeaveType } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useBranchScope } from '@/components/shared/branch-scope';
 import { useAuthStore } from '@/store/auth-store';
@@ -75,6 +75,8 @@ export function LeaveRequestPage() {
 
   const [requests, setRequests] = useState<LeaveRequestVM[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeVM[] | null>(null);
+  // Emirates ID numbers (Legal / Documentation records) for the leave PDFs
+  const [emiratesByEmployee, setEmiratesByEmployee] = useState<Map<string, string | null>>(new Map());
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -88,13 +90,16 @@ export function LeaveRequestPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [reqs, emps] = await Promise.all([
+      const [reqs, emps, legalDocs] = await Promise.all([
         dataApi.listLeaveRequests(),
         dataApi.listEmployees(),
+        // Emirates IDs for the PDFs — best effort
+        dataApi.listLegalDocuments().catch((): LegalDocumentRecord[] => []),
       ]);
       if (!cancelled) {
         setRequests(reqs);
         setEmployees(emps);
+        setEmiratesByEmployee(new Map(legalDocs.map((d) => [d.employee_id ?? '', d.emirates_id_number ?? null])));
       }
     })().catch(() => {
       if (!cancelled) {
@@ -177,7 +182,9 @@ export function LeaveRequestPage() {
   };
 
   const shareWhatsApp = (req: LeaveRequestVM) => {
-    shareLeaveViaWhatsApp(req).catch(() => toast.error('Unable to share this application via WhatsApp'));
+    const emp = employeeById.get(req.employee_id);
+    shareLeaveViaWhatsApp(req, emp, emiratesByEmployee.get(req.employee_id) ?? null)
+      .catch(() => toast.error('Unable to share this application via WhatsApp'));
   };
 
   const statCards = [
@@ -349,14 +356,14 @@ export function LeaveRequestPage() {
                           <Button
                             variant="ghost" size="icon" className={DOC_BTN}
                             title="Download PDF" aria-label={`Download PDF — ${r.employee_name}`}
-                            onClick={() => downloadLeavePdf(r)}
+                            onClick={() => downloadLeavePdf(r, employeeById.get(r.employee_id), emiratesByEmployee.get(r.employee_id) ?? null)}
                           >
                             <Download size={15} />
                           </Button>
                           <Button
                             variant="ghost" size="icon" className={DOC_BTN}
                             title="Print" aria-label={`Print — ${r.employee_name}`}
-                            onClick={() => openLeavePrintWindow(r)}
+                            onClick={() => openLeavePrintWindow(r, employeeById.get(r.employee_id), emiratesByEmployee.get(r.employee_id) ?? null)}
                           >
                             <Printer size={15} />
                           </Button>
@@ -442,13 +449,13 @@ export function LeaveRequestPage() {
                     <div className="flex items-center gap-1">
                       <Button
                         variant="ghost" size="icon" className={DOC_BTN}
-                        aria-label="Download PDF" onClick={() => downloadLeavePdf(r)}
+                        aria-label="Download PDF" onClick={() => downloadLeavePdf(r, employeeById.get(r.employee_id), emiratesByEmployee.get(r.employee_id) ?? null)}
                       >
                         <Download size={15} />
                       </Button>
                       <Button
                         variant="ghost" size="icon" className={DOC_BTN}
-                        aria-label="Print" onClick={() => openLeavePrintWindow(r)}
+                        aria-label="Print" onClick={() => openLeavePrintWindow(r, employeeById.get(r.employee_id), emiratesByEmployee.get(r.employee_id) ?? null)}
                       >
                         <Printer size={15} />
                       </Button>

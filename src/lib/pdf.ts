@@ -154,7 +154,11 @@ export function shareEmployeeCvViaWhatsApp(emp: EmployeeVM): void {
 // ---------------------------------------------------------------------------
 // Leave application PDF
 // ---------------------------------------------------------------------------
-export function generateLeavePdf(req: LeaveRequestVM): jsPDF {
+export function generateLeavePdf(
+  req: LeaveRequestVM,
+  employee?: EmployeeVM | null,
+  emiratesIdNumber?: string | null,
+): jsPDF {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 20;
@@ -207,13 +211,22 @@ export function generateLeavePdf(req: LeaveRequestVM): jsPDF {
     y += 6.5;
   };
 
+  // EMPLOYEE INFORMATION — the 8 identifying fields (mirrors the notice
+  // letters): full name, ID number, passport, Emirates ID, company, phone,
+  // current site, accommodation. The directory employee carries the full
+  // picture; without it the request's own snapshot fields are used.
+  const accommodation = employee?.camp_name
+    ? `${employee.camp_name}${employee.camp_block ? ` — Block ${employee.camp_block}` : ''}${employee.camp_room ? `, Room ${employee.camp_room}` : ''}`
+    : null;
   section('EMPLOYEE INFORMATION');
-  kv('Name', req.employee_name);
-  kv('Employee ID', req.employee_code);
-  kv('Designation', req.employee_position);
-  kv('Company', req.employee_company);
-  kv('Contact', req.employee_phone);
-  kv('Nationality', req.employee_nationality);
+  kv('Full Name', req.employee_name);
+  kv('ID Number', employee?.id_number ?? null);
+  kv('Passport No.', employee?.passport_number ?? null);
+  kv('Emirates ID No.', emiratesIdNumber?.trim() || null);
+  kv('Company', employee?.company_name ?? req.employee_company);
+  kv('Phone', employee?.phone ?? req.employee_phone);
+  kv('Current Site', employee?.site_name ?? null);
+  kv('Accommodation', accommodation);
   y += 4;
 
   section('LEAVE DETAILS');
@@ -257,12 +270,23 @@ export function generateLeavePdf(req: LeaveRequestVM): jsPDF {
 export const leavePdfFilename = (req: LeaveRequestVM): string =>
   `leave-application-${req.employee_name.replace(/\s+/g, '-').toLowerCase()}-${req.id.slice(0, 8)}.pdf`;
 
-export function downloadLeavePdf(req: LeaveRequestVM): void {
-  generateLeavePdf(req).save(leavePdfFilename(req));
+export function downloadLeavePdf(
+  req: LeaveRequestVM,
+  employee?: EmployeeVM | null,
+  emiratesIdNumber?: string | null,
+): void {
+  generateLeavePdf(req, employee, emiratesIdNumber).save(leavePdfFilename(req));
 }
 
-export function openLeavePrintWindow(req: LeaveRequestVM): void {
+export function openLeavePrintWindow(
+  req: LeaveRequestVM,
+  employee?: EmployeeVM | null,
+  emiratesIdNumber?: string | null,
+): void {
   const type = req.other_type_text || req.leave_type;
+  const accommodation = employee?.camp_name
+    ? `${employee.camp_name}${employee.camp_block ? ' · Block ' + employee.camp_block : ''}${employee.camp_room ? ' · Room ' + employee.camp_room : ''}`
+    : '—';
   const html = `<!doctype html><html><head><title>Leave Application</title>
   <style>
     body{font-family:Arial,Helvetica,sans-serif;color:#18181b;margin:40px;max-width:640px}
@@ -279,9 +303,10 @@ export function openLeavePrintWindow(req: LeaveRequestVM): void {
   <div class="row"><span>Reference: LEAVE-${req.id.slice(0, 8).toUpperCase()}</span><span>Date: ${new Date(req.created_at).toLocaleDateString('en-GB')}</span></div>
   <div class="row"><span>Status: <b>${req.status.toUpperCase()}</b></span><span></span></div>
   <h2>EMPLOYEE INFORMATION</h2>
-  <p><b>Name:</b> ${req.employee_name} &nbsp; <b>ID:</b> ${req.employee_code}<br/>
-  <b>Designation:</b> ${req.employee_position ?? '—'} &nbsp; <b>Company:</b> ${req.employee_company ?? '—'}<br/>
-  <b>Contact:</b> ${req.employee_phone ?? '—'} &nbsp; <b>Nationality:</b> ${req.employee_nationality ?? '—'}</p>
+  <p><b>Full Name:</b> ${req.employee_name} &nbsp; <b>ID Number:</b> ${employee?.id_number ?? '—'}<br/>
+  <b>Passport No.:</b> ${employee?.passport_number ?? '—'} &nbsp; <b>Emirates ID No.:</b> ${emiratesIdNumber?.trim() || '—'}<br/>
+  <b>Company:</b> ${employee?.company_name ?? req.employee_company ?? '—'} &nbsp; <b>Phone:</b> ${employee?.phone ?? req.employee_phone ?? '—'}<br/>
+  <b>Current Site:</b> ${employee?.site_name ?? '—'} &nbsp; <b>Accommodation:</b> ${accommodation}</p>
   <h2>LEAVE DETAILS</h2>
   <p><b>Leave Type:</b> ${type}<br/>
   <b>Start:</b> ${new Date(req.start_date).toLocaleDateString('en-GB')} &nbsp; <b>End:</b> ${new Date(req.end_date).toLocaleDateString('en-GB')} &nbsp; <b>Total Days:</b> ${req.total_days}</p>
@@ -298,8 +323,12 @@ export function openLeavePrintWindow(req: LeaveRequestVM): void {
   }
 }
 
-export async function shareLeaveViaWhatsApp(req: LeaveRequestVM): Promise<void> {
-  const doc = generateLeavePdf(req);
+export async function shareLeaveViaWhatsApp(
+  req: LeaveRequestVM,
+  employee?: EmployeeVM | null,
+  emiratesIdNumber?: string | null,
+): Promise<void> {
+  const doc = generateLeavePdf(req, employee, emiratesIdNumber);
   const blob = doc.output('blob');
   const file = new File([blob], leavePdfFilename(req), { type: 'application/pdf' });
   const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
@@ -438,28 +467,24 @@ export function generateNoticePdf(raw: NoticeLetterData): jsPDF {
     y += 5.5;
   };
 
-  // ---- employee information (two-column grid, all relevant details) --------
+  // ---- employee information (two-column grid — the 8 identifying fields
+  //      the letter needs: name, ID, passport, Emirates ID, company, phone,
+  //      current site, accommodation) ------------------------------------------
   const emp = data.employee;
   const accommodation = emp.camp_name
     ? `${emp.camp_name}${emp.camp_block ? ` — Block ${emp.camp_block}` : ''}${emp.camp_room ? `, Room ${emp.camp_room}` : ''}`
     : 'No camp assigned';
   const leftCol: [string, string][] = [
     ['Full Name', emp.full_name],
-    ['Employee ID', emp.employee_code],
-    ['Nationality', emp.nationality ?? '—'],
-    ['Date of Birth', emp.date_of_birth ?? '—'],
-    ['Phone', emp.phone ?? '—'],
-    ['Trade', emp.trade_name ?? '—'],
+    ['ID Number', emp.id_number ?? '—'],
+    ['Passport No.', emp.passport_number ?? '—'],
     ['Company', emp.company_name ?? '—'],
   ];
   const rightCol: [string, string][] = [
-    ['Branch', emp.branch_name ?? '—'],
+    ['Emirates ID No.', data.emiratesIdNumber?.trim() || '—'],
+    ['Phone', emp.phone ?? '—'],
     ['Current Site', emp.site_name ?? 'Not Assigned'],
     ['Accommodation', accommodation],
-    ['Join Date', emp.join_date ?? '—'],
-    ['Passport No.', emp.passport_number ?? '—'],
-    ['ID / Iqama No.', emp.id_number ?? '—'],
-    ['Employment Status', emp.status === 'active' ? 'Active' : emp.status === 'pending_deletion' ? 'Pending Deletion' : 'Deleted'],
   ];
   section('EMPLOYEE INFORMATION');
   const col2X = pageW / 2 + 4;

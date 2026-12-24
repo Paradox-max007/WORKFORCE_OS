@@ -15,12 +15,12 @@ const ALL_ON: MenuPermissionMap = {
   working_hours: true, salary_sheet: true, payroll: true, advance_book: true,
   trade_management: true, uniform_registry: true, medicine_registry: true,
   legal_docs: true, leave_requests: true, cancellation_requests: true, notifications: true,
-  employees_all_branches: false,
+  employees_all_branches: false, noc_templates: false, noc_branding: false,
 };
 // only employees + legal_docs — everything else denied
 const MINIMAL: MenuPermissionMap = { ...ALL_ON, ...Object.fromEntries(
   Object.keys(ALL_ON).map((k) => [k, false]),
-), employees: true, legal_docs: true, employees_all_branches: false } as MenuPermissionMap;
+), employees: true, legal_docs: true, employees_all_branches: false, noc_templates: false, noc_branding: false } as MenuPermissionMap;
 
 const fullScope = buildAiScope({
   viewerName: 'Full Admin', viewerRole: 'admin', unrestricted: true,

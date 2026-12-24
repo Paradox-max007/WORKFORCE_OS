@@ -12,7 +12,7 @@
 import { motion } from 'framer-motion';
 import {
   Building2, Calendar, Crown, Eye, EyeOff, GitBranch,
-  KeyRound, Loader2, Lock, Mail, Pencil, Plus, Search, Shield,
+  KeyRound, Loader2, Lock, Mail, Pencil, Plus, Scale, Search, Shield,
   Trash2, User, Users, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -1619,6 +1619,48 @@ function PermissionsDialog({
                           className="data-[state=checked]:bg-brand [&_[data-slot=switch-thumb]]:bg-white!"
                         />
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ---- fine-grained NOC grants embedded under the Legal /
+                    Documentation menu row — templates + company branding are
+                    configurable extras on top of the base legal_docs access. */}
+                {key === 'legal_docs' && perms !== null && (
+                  <div className="ml-5 mr-1 mb-1.5 overflow-hidden rounded-lg border border-brand/20 bg-brand/[0.03]">
+                    <div className="border-b border-brand/15 bg-brand/[0.05] px-3 py-2">
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand">
+                        <Scale size={11} aria-hidden /> NOC system extras
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-tight text-muted-foreground">
+                        Every admin with Legal / Documentation can view, create, finalise and download NOCs —
+                        these switches additionally unlock master template editing and the company branding library.
+                      </p>
+                    </div>
+                    <div className="space-y-1 p-1.5">
+                      {([
+                        { permKey: 'noc_templates', label: 'NOC Templates', hint: 'Create / edit master NOC templates' },
+                        { permKey: 'noc_branding', label: 'Company Branding & Assets', hint: 'Manage letterheads, seals and signatures' },
+                      ] as const).map((row) => (
+                        <div key={row.permKey} className="flex items-center justify-between gap-3 rounded-md border bg-card/60 px-3 py-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-[13px] font-medium">{row.label}</p>
+                            <p className="truncate text-[11px] text-muted-foreground">{row.hint}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {savingKey === row.permKey && (
+                              <Loader2 size={13} className="animate-spin text-muted-foreground" aria-hidden />
+                            )}
+                            <Switch
+                              checked={perms[row.permKey] === true}
+                              disabled={savingKey === row.permKey}
+                              onCheckedChange={(v) => { void toggle(row.permKey, v === true); }}
+                              aria-label={`${perms[row.permKey] ? 'Revoke' : 'Grant'} ${row.label}`}
+                              className="data-[state=checked]:bg-brand [&_[data-slot=switch-thumb]]:bg-white!"
+                            />
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

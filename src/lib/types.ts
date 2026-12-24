@@ -748,6 +748,236 @@ export interface AdminAccess {
 }
 
 // ============================================================================
+// NOC — No Objection Certificates (Automated NOC Preparation System PRD)
+// ----------------------------------------------------------------------------
+// Lives under the SAME legal_docs menu permission as the ICP tracker. The
+// whole module is snapshot-based: finalised NOCs freeze the template content
+// and every employee row so later edits to templates / employee profiles
+// never rewrite an issued document.
+// ============================================================================
+
+/** The two PDF output modes (PRD §8). Both share IDENTICAL content
+ *  positioning — only the full-page letterhead background image differs. */
+export type NocOutputMode = 'with_letterhead' | 'without_letterhead';
+
+/** The three branding asset kinds stored per company (PRD §7). */
+export type NocAssetType = 'letterhead' | 'seal' | 'signature';
+
+/** draft → finalised (generated) → archived. Only DRAFTs are editable. */
+export type NocStatus = 'draft' | 'generated' | 'archived';
+
+/** Page layout configuration carried by every template and frozen into each
+ *  NOC snapshot. Reserves are in MILLIMETRES on A4 portrait (210 × 297). */
+export interface NocLayoutConfig {
+  /** vertical space the letterhead artwork occupies at the top of the page —
+   *  the NOC content starts below it in BOTH PDF modes (the hard-copy PDF
+   *  leaves the same band blank for pre-printed paper) */
+  letterhead_reserve_mm: number;
+  /** vertical space kept free at the bottom for the letterhead's footer band */
+  footer_reserve_mm: number;
+}
+
+export const DEFAULT_NOC_LAYOUT: NocLayoutConfig = {
+  letterhead_reserve_mm: 42,
+  footer_reserve_mm: 20,
+};
+
+/** Master NOC template (PRD §6). The body / closing / subject hold the
+ *  {{placeholder}} tokens resolved at render time (lib/noc.ts). */
+export interface NocTemplate {
+  id: string;
+  name: string;
+  description: string | null;
+  /** optional issuing-company restriction — null = usable by every company */
+  company_id: string | null;
+  company_name: string | null;
+  subject: string;
+  body_content: string;
+  closing_content: string;
+  layout_config: NocLayoutConfig;
+  is_active: boolean;
+  /** current version number — bumped on every save (PRD §6.4) */
+  version: number;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One frozen historical version of a template (PRD §6.4). Generated NOCs
+ *  reference the version they were issued from. */
+export interface NocTemplateVersion {
+  id: string;
+  template_id: string;
+  template_name: string;
+  version_number: number;
+  /** frozen subject / body / closing / layout at save time */
+  subject: string;
+  body_content: string;
+  closing_content: string;
+  layout_config: NocLayoutConfig;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+/** Create / update payload for a NOC template. On update the engine bumps the
+ *  version and appends a noc_template_version row — old NOCs keep theirs. */
+export interface NocTemplateInput {
+  id?: string;
+  name: string;
+  description?: string | null;
+  company_id?: string | null;
+  subject: string;
+  body_content: string;
+  closing_content?: string | null;
+  layout_config?: NocLayoutConfig;
+  is_active?: boolean;
+}
+
+/** A company branding asset (PRD §7). In production storage_path points into
+ *  the private noc-assets bucket and data_url carries the (short-lived)
+ *  signed URL resolved by listNocCompanyAssets; in demo mode storage_path is
+ *  decorative and data_url IS the inline PNG data URL. */
+export interface NocCompanyAsset {
+  id: string;
+  company_id: string;
+  company_name: string;
+  asset_type: NocAssetType;
+  asset_name: string;
+  storage_path: string;
+  /** displayable image URL — demo: inline data URL; prod: signed bucket URL */
+  data_url: string | null;
+  mime_type: string;
+  is_default: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** Asset upload payload — the client uploads the binary first (Supabase
+ *  storage in prod / nothing in demo), then saves the metadata row. */
+export interface NocAssetInput {
+  id?: string;
+  company_id: string;
+  asset_type: NocAssetType;
+  asset_name: string;
+  storage_path: string;
+  /** demo mode only — the inline data URL persisted to localStorage */
+  data_url?: string | null;
+  mime_type: string;
+  is_default?: boolean;
+  is_active?: boolean;
+}
+
+/** One employee row of one NOC — a SNAPSHOT of the employee details as they
+ *  appeared when the NOC was saved / finalised (PRD §5 employee data
+ *  snapshot). company may be overridden per NOC without touching the profile. */
+export interface NocEmployeeRow {
+  id: string;
+  noc_id: string;
+  employee_id: string | null;
+  serial_number: number;
+  employee_name: string;
+  trade: string | null;
+  company: string | null;
+  nationality: string | null;
+  passport_number: string | null;
+  /** true when the company value was overridden for this NOC only */
+  company_override: string | null;
+}
+
+/** Employee selection while building a NOC (draft state). The engine resolves
+ *  the live employee details at save time; company_override wins when set. */
+export interface NocEmployeeInput {
+  employee_id: string;
+  company_override?: string | null;
+}
+
+/** A NOC record — draft or finalised document (PRD §11.2-D/E). */
+export interface NocRecord {
+  id: string;
+  /** NOC-YYYY-NNNN — assigned once, at finalisation */
+  noc_reference: string | null;
+  status: NocStatus;
+  issuing_company_id: string;
+  issuing_company_name: string;
+  /** template it was built from (null = the template was deleted) */
+  template_id: string | null;
+  template_version_id: string | null;
+  template_name: string;
+  template_version: number | null;
+  recipient_company: string;
+  recipient_po_box: string | null;
+  recipient_location: string | null;
+  project_name: string;
+  /** NOC date (YYYY-MM-DD) — defaults to today, editable */
+  noc_date: string;
+  subject: string;
+  body_content: string;
+  closing_content: string;
+  letterhead_asset_id: string | null;
+  seal_asset_id: string | null;
+  signature_asset_id: string | null;
+  /** signatory block (rendered under the signature + used by placeholders) */
+  signature_name: string | null;
+  signature_phone: string | null;
+  signature_email: string | null;
+  /** frozen page layout (from the template at creation time, editable) */
+  layout_config: NocLayoutConfig;
+  /** employee snapshot rows in serial order */
+  employees: NocEmployeeRow[];
+  created_by_name: string | null;
+  finalised_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Draft create / update payload (finalisation uses the same shape + locks). */
+export interface NocRecordInput {
+  id?: string;
+  issuing_company_id: string;
+  template_id?: string | null;
+  recipient_company: string;
+  recipient_po_box?: string | null;
+  recipient_location?: string | null;
+  project_name: string;
+  noc_date: string;
+  subject: string;
+  body_content: string;
+  closing_content?: string | null;
+  letterhead_asset_id?: string | null;
+  seal_asset_id?: string | null;
+  signature_asset_id?: string | null;
+  signature_name?: string | null;
+  signature_phone?: string | null;
+  signature_email?: string | null;
+  layout_config?: NocLayoutConfig;
+  employees: NocEmployeeInput[];
+}
+
+/** Metadata of a generated PDF document (PRD §11.2-F). The PDF bytes are
+ *  regenerated on demand from the frozen snapshot (identical output), so this
+ *  row is the audit / storage record rather than the only copy. */
+export interface NocDocumentMeta {
+  id: string;
+  noc_id: string;
+  document_type: NocOutputMode;
+  file_name: string;
+  file_size: number | null;
+  storage_path: string | null;
+  created_at: string;
+}
+
+/** Employee directory hit for the NOC employee search (PRD §5 step 4). */
+export interface NocEmployeeSearchRow {
+  id: string;
+  full_name: string;
+  employee_code: string;
+  trade: string | null;
+  nationality: string | null;
+  company_name: string | null;
+  passport_number: string | null;
+}
+
+// ============================================================================
 // Input payloads
 // ============================================================================
 
@@ -1410,6 +1640,12 @@ export type RealtimeTable =
   | 'icp_import_batch'
   | 'icp_appointment'
   | 'icp_history'
+  | 'noc_template'
+  | 'noc_template_version'
+  | 'noc_company_asset'
+  | 'noc_record'
+  | 'noc_employee'
+  | 'noc_document'
   | 'site_transfer'
   | 'company'
   | 'card_type'

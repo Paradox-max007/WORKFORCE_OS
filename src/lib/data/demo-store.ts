@@ -23,6 +23,11 @@ import {
   type LegalDocStatus,
   type MedicineLineItem,
   type MenuKey,
+  type NocCompanyAsset,
+  type NocDocumentMeta,
+  type NocRecord,
+  type NocTemplate,
+  type NocTemplateVersion,
   type Notification,
   type PermissionKey,
   type Profile,
@@ -36,8 +41,9 @@ import {
   type UniformEntry,
   type Warning,
 } from '@/lib/types';
-import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_SITE_SETTINGS } from '@/lib/types';
+import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_NOC_LAYOUT, DEFAULT_SITE_SETTINGS } from '@/lib/types';
 import { calcIcpAlertDate, cleanIcpNationality, icpTotal } from '@/lib/icp';
+import { NOC_DEFAULT_BODY, NOC_DEFAULT_CLOSING } from '@/lib/noc';
 import { refreshPayrollPeriod } from './demo-salary';
 
 export interface DemoProfile extends Profile {
@@ -287,6 +293,184 @@ export interface DemoUniformMaterial {
   updated_at: string;
 }
 
+// ---------------------------------------------------------------------------
+// NOC demo seeds — templates (company-independent, also used to HEAL older
+// localStorage databases) + canvas-generated branding assets
+// ---------------------------------------------------------------------------
+
+/** Default NOC templates every demo starts with (PRD §5 step 2 examples).
+ *  Company-independent (company_id null) so they heal into ANY database. */
+export function defaultNocTemplates(): NocTemplate[] {
+  const t = nowISO();
+  const mk = (
+    name: string, description: string, body: string, isActive = true,
+  ): NocTemplate => ({
+    id: uid(), name, description, company_id: null, company_name: null,
+    subject: 'NO OBJECTION CERTIFICATE',
+    body_content: body,
+    closing_content: NOC_DEFAULT_CLOSING,
+    layout_config: { ...DEFAULT_NOC_LAYOUT },
+    is_active: isActive,
+    version: 1,
+    created_by_name: 'Amira Sultan',
+    created_at: t,
+    updated_at: t,
+  });
+  return [
+    mk(
+      'Standard NOC',
+      'Standard employee deployment — the reference NOC declaration',
+      NOC_DEFAULT_BODY,
+    ),
+    mk(
+      'Site Deployment NOC',
+      'Workers assigned to a specific project / client site',
+      `We hereby certify that we have no objection to the below-mentioned workers of {{issuing_company}} being deployed to work at {{project_name}} for {{recipient_company}}. Our company remains their sole employer and takes full responsibility for their salaries, welfare, accommodation and all other requirements throughout the assignment.`,
+    ),
+    mk(
+      'Client-Specific NOC',
+      'Custom client requirements — duplicate and adapt per client',
+      `This is to certify that {{issuing_company}} has no objection to the following workers performing their duties under the supervision of {{recipient_company}} at {{project_name}}. All contractual obligations, salaries and welfare requirements remain the responsibility of {{issuing_company}}.`,
+    ),
+  ];
+}
+
+/** Draw a full-A4 letterhead PNG (header band + footer band, transparent-free
+ *  white middle) with the canvas API — the demo letterhead asset. Returns
+ *  null outside the browser (SSR). */
+export function buildDemoLetterhead(companyName: string, accent = '#7c3aed'): string | null {
+  if (typeof document === 'undefined') return null;
+  const W = 1240, H = 1754; // A4 @ ~150dpi
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, W, H);
+  // header — company name + tagline
+  g.fillStyle = '#1e293b';
+  g.font = 'bold 46px Georgia, "Times New Roman", serif';
+  g.textAlign = 'left';
+  g.fillText(companyName, 70, 96);
+  g.fillStyle = accent;
+  g.font = '17px Georgia, serif';
+  g.fillText('MANPOWER SUPPLY & FACILITY SERVICES', 73, 128);
+  // header — address block (right)
+  g.fillStyle = '#64748b';
+  g.font = '15px Georgia, serif';
+  g.textAlign = 'right';
+  g.fillText('P.O. Box 283246, Dubai, United Arab Emirates', W - 70, 86);
+  g.fillText('Tel: +971 4 123 4567   ·   noc@pulse.example', W - 70, 110);
+  // rules
+  g.strokeStyle = accent;
+  g.lineWidth = 5;
+  g.beginPath(); g.moveTo(70, 152); g.lineTo(W - 70, 152); g.stroke();
+  g.strokeStyle = '#cbd5e1';
+  g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(70, 164); g.lineTo(W - 70, 164); g.stroke();
+  // footer band
+  g.beginPath(); g.moveTo(70, H - 104); g.lineTo(W - 70, H - 104); g.stroke();
+  g.fillStyle = '#64748b';
+  g.font = '16px Georgia, serif';
+  g.textAlign = 'center';
+  g.fillText(`${companyName}   ·   Tel: +971 4 123 4567   ·   Email: noc@pulse.example   ·   Dubai, U.A.E.`, W / 2, H - 74);
+  return canvas.toDataURL('image/png');
+}
+
+/** Draw a round company seal (double ring + initials) as a transparent PNG. */
+export function buildDemoSeal(companyName: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const S = 380;
+  const canvas = document.createElement('canvas');
+  canvas.width = S; canvas.height = S;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  const c = S / 2;
+  g.strokeStyle = '#1e3a8a';
+  g.lineWidth = 10;
+  g.beginPath(); g.arc(c, c, c - 12, 0, Math.PI * 2); g.stroke();
+  g.lineWidth = 3;
+  g.beginPath(); g.arc(c, c, c - 34, 0, Math.PI * 2); g.stroke();
+  // registration triangles (top / bottom)
+  const tri = (y: number, dir: 1 | -1) => {
+    g.beginPath();
+    g.moveTo(c - 11, y); g.lineTo(c + 11, y); g.lineTo(c, y + dir * 16); g.closePath();
+    g.fillStyle = '#1e3a8a'; g.fill();
+  };
+  tri(52, 1); tri(S - 52, -1);
+  // initials + company name
+  const initials = companyName
+    .split(/\s+/).filter((w) => /[a-z0-9]/i.test(w[0] ?? ''))
+    .map((w) => w[0]!.toUpperCase()).slice(0, 3).join('') || 'NOC';
+  g.fillStyle = '#1e3a8a';
+  g.font = `bold ${initials.length > 2 ? 88 : 104}px Georgia, serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(initials, c, c - 14);
+  g.font = '15px Georgia, serif';
+  g.fillText(companyName.toUpperCase().slice(0, 34), c, c + 48);
+  g.font = '13px Georgia, serif';
+  g.fillText('DUBAI · U.A.E.', c, c + 72);
+  return canvas.toDataURL('image/png');
+}
+
+/** Draw a cursive-style signature (bezier strokes + underline) as a transparent PNG. */
+export function buildDemoSignature(_signatory: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const W = 520, H = 170;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.strokeStyle = '#1e3a8a';
+  g.lineWidth = 4.5;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  g.beginPath();
+  g.moveTo(64, 108);
+  g.bezierCurveTo(92, 18, 136, 18, 124, 92);
+  g.bezierCurveTo(118, 132, 164, 134, 196, 82);
+  g.bezierCurveTo(222, 42, 254, 52, 258, 86);
+  g.bezierCurveTo(263, 118, 308, 112, 340, 76);
+  g.bezierCurveTo(362, 50, 398, 60, 402, 86);
+  g.bezierCurveTo(406, 108, 438, 104, 456, 84);
+  g.stroke();
+  // flourish underline
+  g.lineWidth = 2.2;
+  g.beginPath();
+  g.moveTo(64, 138);
+  g.quadraticCurveTo(260, 128, 456, 136);
+  g.stroke();
+  g.beginPath();
+  g.arc(468, 134, 3, 0, Math.PI * 2);
+  g.fillStyle = '#1e3a8a'; g.fill();
+  return canvas.toDataURL('image/png');
+}
+
+/** Default per-company branding assets for the demo (one of each kind; the
+ *  first letterhead / seal / signature of a company is its default). */
+export function defaultNocAssetsForCompany(company: Company): NocCompanyAsset[] {
+  const t = nowISO();
+  const mk = (
+    asset_type: 'letterhead' | 'seal' | 'signature', asset_name: string,
+    dataUrl: string | null, isDefault: boolean,
+  ): NocCompanyAsset => ({
+    id: uid(), company_id: company.id, company_name: company.name,
+    asset_type, asset_name,
+    storage_path: `demo://${company.id}/${asset_type}/${uid()}`,
+    data_url: dataUrl,
+    mime_type: 'image/png',
+    is_default: isDefault,
+    is_active: true,
+    created_at: t,
+  });
+  return [
+    mk('letterhead', `${company.name} — Letterhead`, buildDemoLetterhead(company.name), true),
+    mk('seal', `${company.name} — Company Seal`, buildDemoSeal(company.name), true),
+    mk('signature', 'Authorised Signature', buildDemoSignature('Authorised Signatory'), true),
+  ];
+}
+
 /** One row of a company's legal / documentation sheet (mirrors the
  *  legal_document table): the visa & legal details of an employee (or an
  *  incoming new joiner not yet on the employee directory). company_name is
@@ -412,6 +596,15 @@ export interface DemoIcpNotificationLog {
   delivered_at: string | null;
 }
 
+// NOC — No Objection Certificates (Automated NOC Preparation System PRD).
+// The demo store persists the PUBLIC shapes directly: NocRecord keeps its
+// employee snapshot rows nested (the SQL side stores them in noc_employee and
+// the RPC re-nests them — the API contract is identical). Demo branding
+// assets carry inline PNG data URLs in data_url (canvas-generated seeds or
+// user uploads); storage_path is decorative in demo mode.
+//
+// nocTemplates / nocTemplateVersions / nocAssets / nocRecords / nocDocuments
+
 export interface DemoDB {
   version: number;
   profiles: DemoProfile[];
@@ -461,6 +654,14 @@ export interface DemoDB {
   icpAppointments: DemoIcpAppointment[];
   icpHistory: DemoIcpHistoryEntry[];
   icpNotificationLogs: DemoIcpNotificationLog[];
+  // NOC — No Objection Certificates (mirrors the noc_* tables): master
+  // templates + frozen versions + per-company branding assets + the NOC
+  // records (employee snapshots nested) + generated-document metadata
+  nocTemplates: NocTemplate[];
+  nocTemplateVersions: NocTemplateVersion[];
+  nocAssets: NocCompanyAsset[];
+  nocRecords: NocRecord[];
+  nocDocuments: NocDocumentMeta[];
   // uniform materials — the stock catalog the Uniform Registry issues from
   // (mirrors the uniform_material table, 20261127b)
   uniformMaterials: DemoUniformMaterial[];
@@ -597,6 +798,11 @@ function seedDB(): DemoDB {
     icpAppointments: [],
     icpHistory: [],
     icpNotificationLogs: [],
+    nocTemplates: [],
+    nocTemplateVersions: [],
+    nocAssets: [],
+    nocRecords: [],
+    nocDocuments: [],
     uniformMaterials: defaultUniformMaterials(),
     companies: [],
     cardTypes: [],
@@ -1340,6 +1546,135 @@ function seedDB(): DemoDB {
   db.icpHistory = [];
   db.icpNotificationLogs = [];
 
+  // ---------------------------------------------------------------------------
+  // NOC seed (Automated NOC Preparation System PRD) — templates + branding
+  // assets (canvas-drawn) + two finalised NOCs and one draft so every status,
+  // the reference numbering, the version snapshot and both PDF modes demo.
+  // ---------------------------------------------------------------------------
+  db.nocTemplates = defaultNocTemplates();
+  db.nocTemplateVersions = db.nocTemplates.map((t): NocTemplateVersion => ({
+    id: uid(), template_id: t.id, template_name: t.name, version_number: 1,
+    subject: t.subject, body_content: t.body_content, closing_content: t.closing_content,
+    layout_config: { ...t.layout_config },
+    created_by_name: t.created_by_name, created_at: t.created_at,
+  }));
+  // branding assets — every company gets the default trio; Arabian Shield a
+  // second letterhead so "multiple letterheads per company" is demoable
+  db.nocAssets = [
+    ...defaultNocAssetsForCompany(arabianShield),
+    ...defaultNocAssetsForCompany(gulfContracting),
+    ...defaultNocAssetsForCompany(emiratesFacilities),
+  ];
+  const shieldLetterhead2 = buildDemoLetterhead(arabianShield.name, '#0ea5e9');
+  if (shieldLetterhead2) {
+    db.nocAssets.push({
+      id: uid(), company_id: arabianShield.id, company_name: arabianShield.name,
+      asset_type: 'letterhead', asset_name: 'Arabian Shield — Letterhead (Blue)',
+      storage_path: `demo://${arabianShield.id}/letterhead/${uid()}`,
+      data_url: shieldLetterhead2, mime_type: 'image/png',
+      is_default: false, is_active: true, created_at: nowISO(),
+    });
+  }
+  const shieldLetterhead = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'letterhead' && a.is_default)!;
+  const shieldSeal = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'seal' && a.is_default)!;
+  const shieldSignature = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'signature' && a.is_default)!;
+  const gulfLetterhead = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'letterhead' && a.is_default)!;
+  const gulfSeal = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'seal' && a.is_default)!;
+  const gulfSignature = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'signature' && a.is_default)!;
+
+  /** employee directory row → NOC snapshot row (trade falls back to position —
+   *  the demo employees have no trade_id, exactly like live deployments) */
+  const nocEmpRow = (nocId: string, emp: Employee, serial: number, override: string | null = null) => ({
+    id: uid(),
+    noc_id: nocId,
+    employee_id: emp.id,
+    serial_number: serial,
+    employee_name: emp.full_name,
+    trade: emp.position,
+    company: override ?? emp.company_name,
+    nationality: emp.nationality,
+    passport_number: emp.passport_number,
+    company_override: override,
+  });
+  const standardT = db.nocTemplates[0];
+  const siteT = db.nocTemplates[1];
+
+  const mkNoc = (
+    ref: string | null, status: 'draft' | 'generated', company: Company,
+    template: NocTemplate, recipient: string, poBox: string, location: string,
+    project: string, dateOffsetDays: number, emps: Employee[],
+    lh: NocCompanyAsset | undefined, seal: NocCompanyAsset | undefined,
+    sig: NocCompanyAsset | undefined,
+  ): NocRecord => {
+    const id = uid();
+    const nocDate = dOffIcp(dateOffsetDays);
+    const finalised = status === 'generated'
+      ? new Date(Date.now() - Math.max(0, -dateOffsetDays + 1) * 86400000).toISOString()
+      : null;
+    return {
+      id, noc_reference: ref, status,
+      issuing_company_id: company.id, issuing_company_name: company.name,
+      template_id: template.id,
+      template_version_id: db.nocTemplateVersions.find((v) => v.template_id === template.id)?.id ?? null,
+      template_name: template.name, template_version: template.version,
+      recipient_company: recipient, recipient_po_box: poBox, recipient_location: location,
+      project_name: project, noc_date: nocDate,
+      subject: template.subject,
+      body_content: template.body_content,
+      closing_content: template.closing_content,
+      letterhead_asset_id: lh?.id ?? null,
+      seal_asset_id: seal?.id ?? null,
+      signature_asset_id: sig?.id ?? null,
+      signature_name: 'Amira Sultan',
+      signature_phone: '+971 4 123 4567',
+      signature_email: 'noc@pulse.example',
+      layout_config: { ...template.layout_config },
+      employees: emps.map((e, i) => nocEmpRow(id, e, i + 1)),
+      created_by_name: superP.name,
+      finalised_at: finalised,
+      created_at: new Date(Date.now() - 18 * 86400000).toISOString(),
+      updated_at: finalised ?? new Date(Date.now() - 18 * 86400000).toISOString(),
+    };
+  };
+
+  const [rajesh, iqbal, arun, , , dilip, joseph, , rahim, sandeep] = db.employees;
+  const noc1 = mkNoc(
+    `NOC-${year}-0001`, 'generated', arabianShield, standardT,
+    'PERFECT FINISH COATING L.L.C', '283246', 'Dubai, UAE',
+    'DUBAI FESTIVAL CITY', -2,
+    [rajesh, iqbal, arun],
+    shieldLetterhead, shieldSeal, shieldSignature,
+  );
+  const noc2 = mkNoc(
+    `NOC-${year}-0002`, 'generated', gulfContracting, siteT,
+    'AL SAHEL CONTRACTING COMPANY LLC', '118855', 'Dubai, UAE',
+    'J-269 SEA POINT', -5,
+    [dilip, joseph],
+    gulfLetterhead, gulfSeal, gulfSignature,
+  );
+  const noc3 = mkNoc(
+    null, 'draft', arabianShield, standardT,
+    'MARINA HOLDINGS', '51122', 'Dubai Marina, UAE',
+    'MARINA HEIGHTS TOWER — FACADE WORKS', 0,
+    [rahim, sandeep],
+    shieldLetterhead, shieldSeal, shieldSignature,
+  );
+  db.nocRecords = [noc1, noc2, noc3];
+  db.nocDocuments = ([noc1, noc2] as const).flatMap((n): NocDocumentMeta[] => [
+    {
+      id: uid(), noc_id: n.id, document_type: 'with_letterhead',
+      file_name: `${n.noc_reference}-with-letterhead.pdf`,
+      file_size: 184320, storage_path: `demo://generated/${n.id}/with-letterhead.pdf`,
+      created_at: n.finalised_at ?? nowISO(),
+    },
+    {
+      id: uid(), noc_id: n.id, document_type: 'without_letterhead',
+      file_name: `${n.noc_reference}-without-letterhead.pdf`,
+      file_size: 96256, storage_path: `demo://generated/${n.id}/without-letterhead.pdf`,
+      created_at: n.finalised_at ?? nowISO(),
+    },
+  ]);
+
   return db;
 }
 
@@ -1444,6 +1779,25 @@ function loadDB(): DemoDB {
         if (!parsed.icpAppointments) parsed.icpAppointments = [];
         if (!parsed.icpHistory) parsed.icpHistory = [];
         if (!parsed.icpNotificationLogs) parsed.icpNotificationLogs = [];
+        // NOC system shipped without a version bump — heal the master
+        // templates + per-company branding assets (both rebuildable) and the
+        // remaining collections to empty; demo NOC records only seed fresh
+        if (!parsed.nocTemplates) parsed.nocTemplates = defaultNocTemplates();
+        if (!parsed.nocTemplateVersions) parsed.nocTemplateVersions = [];
+        if (!parsed.nocAssets) parsed.nocAssets = [];
+        // every company missing its branding trio gets the defaults (older
+        // databases keep whatever assets they already stored)
+        parsed.companies?.forEach((c) => {
+          const has = (type: string) => parsed.nocAssets!.some((a) => a.company_id === c.id && a.asset_type === type);
+          const add: NocCompanyAsset[] = [];
+          const defaults = defaultNocAssetsForCompany(c);
+          if (!has('letterhead')) add.push(...defaults.filter((a) => a.asset_type === 'letterhead'));
+          if (!has('seal')) add.push(...defaults.filter((a) => a.asset_type === 'seal'));
+          if (!has('signature')) add.push(...defaults.filter((a) => a.asset_type === 'signature'));
+          parsed.nocAssets!.push(...add);
+        });
+        if (!parsed.nocRecords) parsed.nocRecords = [];
+        if (!parsed.nocDocuments) parsed.nocDocuments = [];
         // heal the calculated date in case an older demo row lost it, and
         // migrate rows saved before ICP fee / fines existed: backfill the new
         // columns, strip status wording the nationality parser used to keep

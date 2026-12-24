@@ -47,6 +47,14 @@ import {
   type MenuPermissionMap,
   type AdminAccess,
   type MonthlySummaryRow,
+  type NocCompanyAsset,
+  type NocDocumentMeta,
+  type NocEmployeeSearchRow,
+  type NocRecord,
+  type NocRecordInput,
+  type NocTemplate,
+  type NocTemplateInput,
+  type NocTemplateVersion,
   type Notification,
   type PayrollAdjustmentInput,
   type PaymentType,
@@ -95,6 +103,36 @@ const sb = () => {
 const assertOk = (error: { message: string } | null): void => {
   if (error) throw new Error(error.message);
 };
+
+/** Relay a NocRecordInput to the save_noc_record / finalise_noc RPCs — the
+ *  JSON payload shape both share (nulls instead of undefined; employees as
+ *  {employee_id, company_override} pairs, snapshots resolved server-side). */
+function nocPayload(input: NocRecordInput): Record<string, unknown> {
+  return {
+    id: input.id ?? null,
+    issuing_company_id: input.issuing_company_id,
+    template_id: input.template_id ?? null,
+    recipient_company: input.recipient_company,
+    recipient_po_box: input.recipient_po_box ?? null,
+    recipient_location: input.recipient_location ?? null,
+    project_name: input.project_name,
+    noc_date: input.noc_date,
+    subject: input.subject,
+    body_content: input.body_content,
+    closing_content: input.closing_content ?? null,
+    letterhead_asset_id: input.letterhead_asset_id ?? null,
+    seal_asset_id: input.seal_asset_id ?? null,
+    signature_asset_id: input.signature_asset_id ?? null,
+    signature_name: input.signature_name ?? null,
+    signature_phone: input.signature_phone ?? null,
+    signature_email: input.signature_email ?? null,
+    layout_config: input.layout_config ?? null,
+    employees: (input.employees ?? []).map((e) => ({
+      employee_id: e.employee_id,
+      company_override: e.company_override ?? null,
+    })),
+  };
+}
 
 /**
  * Headers for the service-role API routes (/api/admin-users): attaches the
@@ -187,6 +225,12 @@ function ensureRealtimeChannel(): void {
     'medicine_record',
     'uniform_material',
     'legal_document',
+    'icp_tracking_record',
+    'noc_template',
+    'noc_template_version',
+    'noc_company_asset',
+    'noc_record',
+    'noc_document',
   ];
 
   // Clean up any stale channel on the same topic before subscribing
@@ -1816,6 +1860,160 @@ export const prodApi = {
   async deleteAdvanceRecord(id: string): Promise<void> {
     const { error } = await sb().rpc('delete_advance_record', { p_id: id });
     assertOk(error);
+  },
+
+  // ---- NOC — No Objection Certificates (Automated NOC Preparation PRD) ------
+  // All business rules live in the 20261224 noc_* RPCs (permission-gated on
+  // legal_docs, template versioning, snapshot finalisation and the
+  // transactional NOC-YYYY-NNNN numbering). The client only relays payloads.
+
+  async searchNocEmployees(query: string): Promise<NocEmployeeSearchRow[]> {
+    const { data, error } = await sb().rpc('search_noc_employees', { p_query: query });
+    assertOk(error);
+    return (data ?? []) as unknown as NocEmployeeSearchRow[];
+  },
+
+  async listNocTemplates(): Promise<NocTemplate[]> {
+    const { data, error } = await sb().rpc('list_noc_templates');
+    assertOk(error);
+    return (data ?? []) as unknown as NocTemplate[];
+  },
+
+  async saveNocTemplate(input: NocTemplateInput): Promise<NocTemplate> {
+    const { data, error } = await sb().rpc('save_noc_template', {
+      p_payload: {
+        id: input.id ?? null,
+        name: input.name,
+        description: input.description ?? null,
+        company_id: input.company_id ?? null,
+        subject: input.subject,
+        body_content: input.body_content,
+        closing_content: input.closing_content ?? null,
+        layout_config: input.layout_config ?? null,
+        is_active: input.is_active ?? null,
+      },
+    });
+    assertOk(error);
+    notifyLocal(['noc_template', 'noc_template_version']);
+    return data as unknown as NocTemplate;
+  },
+
+  async listNocTemplateVersions(templateId: string): Promise<NocTemplateVersion[]> {
+    const { data, error } = await sb().rpc('list_noc_template_versions', { p_template_id: templateId });
+    assertOk(error);
+    return (data ?? []) as unknown as NocTemplateVersion[];
+  },
+
+  async listNocCompanyAssets(companyId: string): Promise<NocCompanyAsset[]> {
+    const { data, error } = await sb().rpc('list_noc_company_assets', { p_company_id: companyId });
+    assertOk(error);
+    const rows = ((data ?? []) as unknown as NocCompanyAsset[]).slice();
+    // resolve short-lived signed URLs for stored binaries — the DB keeps the
+    // stable storage_path, never the temporary URL (PRD §12)
+    await Promise.all(rows.map(async (r) => {
+      if (!r.storage_path || r.storage_path.startsWith('demo://')) return;
+      try {
+        const { data: signed } = await sb().storage.from('noc-assets').createSignedUrl(r.storage_path, 3600);
+        r.data_url = signed?.signedUrl ?? null;
+      } catch {
+        r.data_url = null;
+      }
+    }));
+    return rows;
+  },
+
+  async saveNocCompanyAsset(input: {
+    id?: string;
+    company_id: string;
+    asset_type: 'letterhead' | 'seal' | 'signature';
+    asset_name: string;
+    storage_path: string;
+    data_url?: string | null;
+    mime_type: string;
+    is_default?: boolean;
+    is_active?: boolean;
+  }): Promise<NocCompanyAsset> {
+    const { data, error } = await sb().rpc('save_noc_company_asset', {
+      p_payload: {
+        id: input.id ?? null,
+        company_id: input.company_id,
+        asset_type: input.asset_type,
+        asset_name: input.asset_name,
+        storage_path: input.storage_path,
+        mime_type: input.mime_type,
+        is_default: input.is_default ?? null,
+        is_active: input.is_active ?? null,
+      },
+    });
+    assertOk(error);
+    notifyLocal(['noc_company_asset']);
+    return data as unknown as NocCompanyAsset;
+  },
+
+  async deleteNocCompanyAsset(id: string): Promise<void> {
+    const { error } = await sb().rpc('delete_noc_company_asset', { p_id: id });
+    assertOk(error);
+    notifyLocal(['noc_company_asset']);
+  },
+
+  async listNocRecords(): Promise<NocRecord[]> {
+    const { data, error } = await sb().rpc('list_noc_records');
+    assertOk(error);
+    return (data ?? []) as unknown as NocRecord[];
+  },
+
+  async getNocRecord(id: string): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('get_noc_record', { p_id: id });
+    assertOk(error);
+    return data as unknown as NocRecord;
+  },
+
+  async createNocDraft(input: NocRecordInput): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('save_noc_record', {
+      p_payload: { ...nocPayload(input), id: null },
+    });
+    assertOk(error);
+    notifyLocal(['noc_record', 'noc_employee']);
+    return data as unknown as NocRecord;
+  },
+
+  async updateNocDraft(id: string, input: NocRecordInput): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('save_noc_record', {
+      p_payload: { ...nocPayload(input), id },
+    });
+    assertOk(error);
+    notifyLocal(['noc_record', 'noc_employee']);
+    return data as unknown as NocRecord;
+  },
+
+  async finaliseNoc(id: string, input?: NocRecordInput): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('finalise_noc', {
+      p_id: id,
+      p_payload: input ? nocPayload(input) : null,
+    });
+    assertOk(error);
+    notifyLocal(['noc_record', 'noc_employee', 'noc_document']);
+    return data as unknown as NocRecord;
+  },
+
+  async duplicateNoc(id: string): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('duplicate_noc', { p_id: id });
+    assertOk(error);
+    notifyLocal(['noc_record', 'noc_employee']);
+    return data as unknown as NocRecord;
+  },
+
+  async archiveNoc(id: string, archive = true): Promise<NocRecord> {
+    const { data, error } = await sb().rpc('archive_noc', { p_id: id, p_archive: archive });
+    assertOk(error);
+    notifyLocal(['noc_record']);
+    return data as unknown as NocRecord;
+  },
+
+  async getNocDocuments(nocId: string): Promise<NocDocumentMeta[]> {
+    const { data, error } = await sb().rpc('get_noc_documents', { p_noc_id: nocId });
+    assertOk(error);
+    return (data ?? []) as unknown as NocDocumentMeta[];
   },
 
   // ---- realtime (Supabase postgres_changes) ------------------------------------------------

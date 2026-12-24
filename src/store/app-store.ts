@@ -130,6 +130,20 @@ interface AppStore {
    *  Back returns to the EXACT list state — filters, search, sheet tab, sort,
    *  scroll and undo history. */
   icpViewingRecordId: string | null;
+  /** Which SECTION of Legal / Documentation is open — the ICP expiry tracker
+   *  or the NOC system (PRD: NOCs live under the same menu). Switching keeps
+   *  BOTH mounted (hidden) so neither side loses its state. */
+  legalDocsSection: 'icp' | 'noc';
+  /** The active NOCs inner tab (records dashboard / create / templates /
+   *  company branding assets). */
+  nocTab: 'records' | 'create' | 'templates' | 'assets';
+  /** NOC whose dedicated view page is open (dashboard stays mounted under
+   *  it — Back returns to the exact list state). */
+  nocViewingId: string | null;
+  /** Draft the Create NOC page is editing (null = brand-new NOC). */
+  nocEditingDraftId: string | null;
+  /** Existing NOC the Create page should duplicate as a starting point. */
+  nocDuplicateFromId: string | null;
   navigateTo: (view: AppView) => void;
   navigateToNotifications: (tab?: 'requests' | 'warnings' | 'fines' | 'letters') => void;
   navigateToEmployees: (filter?: string) => void;
@@ -178,6 +192,17 @@ interface AppStore {
   openIcpRecord: (recordId: string) => void;
   /** Leave the details page — Back to the sheet with its state intact. */
   closeIcpRecord: () => void;
+  /** Switch Legal / Documentation between the ICP tracker and the NOCs. */
+  setLegalDocsSection: (section: 'icp' | 'noc') => void;
+  /** Switch the NOCs inner tab. */
+  setNocTab: (tab: 'records' | 'create' | 'templates' | 'assets') => void;
+  /** Open one NOC's dedicated view page (records dashboard stays mounted). */
+  openNocRecord: (nocId: string) => void;
+  /** Leave the NOC view page — Back to the records dashboard. */
+  closeNocRecord: () => void;
+  /** Open the Create NOC page — fresh, editing a draft, or duplicating an
+   *  existing NOC (PRD §20-B reuse flow). */
+  startNocCreate: (opts?: { editId?: string; duplicateFromId?: string }) => void;
   setSidebarOpen: (open: boolean) => void;
   consumeEmployeeFilter: () => string;
 }
@@ -203,6 +228,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   selectedSiteId: null,
   icpFocusRecordId: null,
   icpViewingRecordId: null,
+  legalDocsSection: 'icp' as const,
+  nocTab: 'records' as const,
+  nocViewingId: null,
+  nocEditingDraftId: null,
+  nocDuplicateFromId: null,
   navigateTo: (view) => set(
     // plain sidebar navigation to the hub always opens the default Requests
     // tab — only the deep links (navigateToNotifications) preselect a tab
@@ -235,6 +265,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   clearIcpFocusRecord: () => set({ icpFocusRecordId: null }),
   openIcpRecord: (recordId) => set({ currentView: 'legal_docs', icpViewingRecordId: recordId }),
   closeIcpRecord: () => set({ icpViewingRecordId: null }),
+  setLegalDocsSection: (section) => set({ legalDocsSection: section }),
+  setNocTab: (tab) => set({ nocTab: tab }),
+  openNocRecord: (nocId) => set({ currentView: 'legal_docs', legalDocsSection: 'noc', nocViewingId: nocId }),
+  closeNocRecord: () => set({ nocViewingId: null }),
+  startNocCreate: (opts) => set({
+    currentView: 'legal_docs',
+    legalDocsSection: 'noc',
+    nocTab: 'create',
+    nocViewingId: null,
+    nocEditingDraftId: opts?.editId ?? null,
+    nocDuplicateFromId: opts?.duplicateFromId ?? null,
+  }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   consumeEmployeeFilter: () => {
     const f = get().employeeFilter;

@@ -44,6 +44,14 @@ import {
   type MedicineInput,
   type MedicineRecordVM,
   type MonthlySummaryRow,
+  type NocCompanyAsset,
+  type NocDocumentMeta,
+  type NocEmployeeSearchRow,
+  type NocRecord,
+  type NocRecordInput,
+  type NocTemplate,
+  type NocTemplateInput,
+  type NocTemplateVersion,
   type Notification,
   type PayrollAdjustmentInput,
   type PaymentType,
@@ -139,6 +147,7 @@ import {
 import { MENUS, defaultPermissionMap, permissionLabel, type PermissionKey } from '@/lib/menus';
 import { maskApiKey } from '@/lib/types';
 import { getEmployeeSiteForDate, indexRecords } from '@/lib/site-timeline';
+import { nextNocReference, validateNoc } from '@/lib/noc';
 
 type VM = Record<string, unknown>;
 
@@ -3787,6 +3796,423 @@ export const demoApi = {
     });
 
     saveAndEmit(['payroll_time_card', 'payroll_period', 'payroll_employee', 'advance_record']);
+  },
+
+  // ---- NOC — No Objection Certificates (Automated NOC Preparation PRD) -------
+  // Mirrors the noc_* RPCs: draft workflow, immutable finalisation with the
+  // NOC-YYYY-NNNN reference numbering, employee + template snapshots, the
+  // per-company branding asset library and the generated-document metadata.
+
+  /** Employee directory search for the NOC builder — name / code / passport /
+   *  nationality / trade / company (PRD §5 step 4). Active roster only. */
+  async searchNocEmployees(query: string): Promise<NocEmployeeSearchRow[]> {
+    const q = query.trim().toLowerCase();
+    const rows: NocEmployeeSearchRow[] = db.employees
+      .filter((e) => e.status === 'active')
+      .map((e) => ({
+        id: e.id,
+        full_name: e.full_name,
+        employee_code: e.employee_code,
+        trade: (e.trade_id ? db.trades.find((t) => t.id === e.trade_id)?.name : null) ?? e.position,
+        nationality: e.nationality,
+        company_name: e.company_name,
+        passport_number: e.passport_number,
+      }));
+    if (!q) return rows.slice(0, 50);
+    return rows
+      .filter((r) => [r.full_name, r.employee_code, r.passport_number, r.nationality, r.trade, r.company_name]
+        .some((v) => (v ?? '').toLowerCase().includes(q)))
+      .slice(0, 50);
+  },
+
+  async listNocTemplates(): Promise<NocTemplate[]> {
+    return [...db.nocTemplates].sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  /** Create or update a master template. Every save bumps the version and
+   *  appends a noc_template_version row — previously issued NOCs keep the
+   *  frozen version they were generated from (PRD §6.4). */
+  async saveNocTemplate(input: NocTemplateInput): Promise<NocTemplate> {
+    const me = currentProfile();
+    const name = (input.name ?? '').trim();
+    const subject = (input.subject ?? '').trim();
+    const body = (input.body_content ?? '').trim();
+    if (!name) throw new Error('Template name is required');
+    if (!subject) throw new Error('Subject is required');
+    if (!body) throw new Error('Body content is required');
+    const company = input.company_id ? db.companies.find((c) => c.id === input.company_id) : undefined;
+    if (input.company_id && !company) throw new Error('Issuing company not found');
+    const layout = input.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
+    const text = (v: string | null | undefined): string | null => {
+      const t = (v ?? '').trim();
+      return t ? t : null;
+    };
+
+    const existing = input.id ? db.nocTemplates.find((t) => t.id === input.id) : undefined;
+    if (input.id && !existing) throw new Error('Template not found');
+
+    if (existing) {
+      existing.name = name;
+      existing.description = text(input.description);
+      existing.company_id = company?.id ?? null;
+      existing.company_name = company?.name ?? null;
+      existing.subject = subject;
+      existing.body_content = body;
+      existing.closing_content = (input.closing_content ?? '').trim() || 'Thanks & Regards';
+      existing.layout_config = { ...layout };
+      existing.is_active = input.is_active ?? existing.is_active;
+      existing.version += 1;
+      existing.updated_at = nowISO();
+      existing.created_by_name = existing.created_by_name ?? me?.name ?? null;
+      db.nocTemplateVersions.push({
+        id: uid(), template_id: existing.id, template_name: existing.name,
+        version_number: existing.version,
+        subject: existing.subject, body_content: existing.body_content,
+        closing_content: existing.closing_content, layout_config: { ...existing.layout_config },
+        created_by_name: me?.name ?? null, created_at: nowISO(),
+      });
+      saveAndEmit(['noc_template', 'noc_template_version']);
+      return { ...existing };
+    }
+
+    const tpl: NocTemplate = {
+      id: uid(), name, description: text(input.description),
+      company_id: company?.id ?? null, company_name: company?.name ?? null,
+      subject, body_content: body,
+      closing_content: (input.closing_content ?? '').trim() || 'Thanks & Regards',
+      layout_config: { ...layout },
+      is_active: input.is_active ?? true,
+      version: 1,
+      created_by_name: me?.name ?? null, created_at: nowISO(), updated_at: nowISO(),
+    };
+    db.nocTemplates.push(tpl);
+    db.nocTemplateVersions.push({
+      id: uid(), template_id: tpl.id, template_name: tpl.name, version_number: 1,
+      subject: tpl.subject, body_content: tpl.body_content, closing_content: tpl.closing_content,
+      layout_config: { ...tpl.layout_config },
+      created_by_name: me?.name ?? null, created_at: nowISO(),
+    });
+    saveAndEmit(['noc_template', 'noc_template_version']);
+    return { ...tpl };
+  },
+
+  async listNocTemplateVersions(templateId: string): Promise<NocTemplateVersion[]> {
+    return db.nocTemplateVersions
+      .filter((v) => v.template_id === templateId)
+      .sort((a, b) => b.version_number - a.version_number);
+  },
+
+  async listNocCompanyAssets(companyId: string): Promise<NocCompanyAsset[]> {
+    return db.nocAssets
+      .filter((a) => a.company_id === companyId)
+      .map((a) => ({
+        ...a,
+        company_name: db.companies.find((c) => c.id === companyId)?.name ?? a.company_name,
+      }))
+      .sort((a, b) => a.asset_type.localeCompare(b.asset_type) || a.asset_name.localeCompare(b.asset_name));
+  },
+
+  /** Save / update one branding asset. Setting a new default clears the
+   *  previous default of the SAME company + type (one default per kind). */
+  async saveNocCompanyAsset(input: {
+    id?: string;
+    company_id: string;
+    asset_type: 'letterhead' | 'seal' | 'signature';
+    asset_name: string;
+    storage_path: string;
+    data_url?: string | null;
+    mime_type: string;
+    is_default?: boolean;
+    is_active?: boolean;
+  }): Promise<NocCompanyAsset> {
+    const company = db.companies.find((c) => c.id === input.company_id);
+    if (!company) throw new Error('Company not found');
+    const name = (input.asset_name ?? '').trim();
+    if (!name) throw new Error('Asset name is required');
+    const existing = input.id ? db.nocAssets.find((a) => a.id === input.id) : undefined;
+    if (input.id && !existing) throw new Error('Asset not found');
+
+    if (existing) {
+      existing.asset_name = name;
+      existing.is_active = input.is_active ?? existing.is_active;
+      if (input.data_url) existing.data_url = input.data_url;
+      if (input.storage_path) existing.storage_path = input.storage_path;
+      existing.mime_type = input.mime_type || existing.mime_type;
+      if (input.is_default) {
+        db.nocAssets
+          .filter((a) => a.company_id === existing.company_id && a.asset_type === existing.asset_type)
+          .forEach((a) => { a.is_default = a.id === existing.id; });
+      }
+      saveAndEmit(['noc_company_asset']);
+      return { ...existing };
+    }
+
+    const asset: NocCompanyAsset = {
+      id: uid(), company_id: input.company_id, company_name: company.name,
+      asset_type: input.asset_type, asset_name: name,
+      storage_path: input.storage_path || `demo://${input.company_id}/${input.asset_type}/${uid()}`,
+      data_url: input.data_url ?? null,
+      mime_type: input.mime_type || 'image/png',
+      is_default: input.is_default ?? false,
+      is_active: input.is_active ?? true,
+      created_at: nowISO(),
+    };
+    // first asset of a company + kind becomes the default automatically
+    const siblings = db.nocAssets.filter((a) => a.company_id === asset.company_id && a.asset_type === asset.asset_type);
+    if (asset.is_default || siblings.length === 0) {
+      siblings.forEach((a) => { a.is_default = false; });
+      asset.is_default = true;
+    }
+    db.nocAssets.push(asset);
+    saveAndEmit(['noc_company_asset']);
+    return { ...asset };
+  },
+
+  /** Deactivate (archive) a branding asset — never a hard delete, issued NOCs
+   *  may still reference it (PRD §7.2). */
+  async deleteNocCompanyAsset(id: string): Promise<void> {
+    const asset = db.nocAssets.find((a) => a.id === id);
+    if (!asset) throw new Error('Asset not found');
+    asset.is_active = false;
+    asset.is_default = false;
+    // promote the next active sibling to default so the company always has one
+    const next = db.nocAssets.find((a) => a.company_id === asset.company_id && a.asset_type === asset.asset_type && a.is_active && a.id !== asset.id);
+    if (next) next.is_default = true;
+    saveAndEmit(['noc_company_asset']);
+  },
+
+  /** Every NOC record (drafts, generated, archived) — the dashboard list. */
+  async listNocRecords(): Promise<NocRecord[]> {
+    return [...db.nocRecords]
+      .sort((a, b) => (b.finalised_at ?? b.created_at).localeCompare(a.finalised_at ?? a.created_at));
+  },
+
+  async getNocRecord(id: string): Promise<NocRecord> {
+    const noc = db.nocRecords.find((r) => r.id === id);
+    if (!noc) throw new Error('NOC record not found');
+    return { ...noc, employees: [...noc.employees].sort((a, b) => a.serial_number - b.serial_number) };
+  },
+
+  /** Shared draft writer — resolves the live employee details into snapshot
+   *  rows (trade falls back to the position, exactly like the employee VM)
+   *  and keeps every NOC-level field editable until finalisation. */
+  applyNocInput(existing: NocRecord | null, input: NocRecordInput): NocRecord {
+    const me = currentProfile();
+    const company = db.companies.find((c) => c.id === input.issuing_company_id);
+    if (!company) throw new Error('Issuing company not found');
+    const template = input.template_id ? db.nocTemplates.find((t) => t.id === input.template_id) ?? null : null;
+    const layout = input.layout_config ?? template?.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
+    const text = (v: string | null | undefined): string | null => {
+      const t = (v ?? '').trim();
+      return t ? t : null;
+    };
+    // employee snapshot rows — duplicates are refused client-side, but the
+    // engine guards too (PRD §5: never the same employee twice)
+    const seen = new Set<string>();
+    const employees = input.employees
+      .filter((sel) => {
+        if (seen.has(sel.employee_id)) return false;
+        seen.add(sel.employee_id);
+        return true;
+      })
+      .map((sel, i) => {
+        const emp = db.employees.find((e) => e.id === sel.employee_id);
+        if (!emp) throw new Error('A selected employee no longer exists on the roster');
+        return {
+          id: uid(),
+          noc_id: existing?.id ?? '',
+          employee_id: emp.id,
+          serial_number: i + 1,
+          employee_name: emp.full_name,
+          trade: (emp.trade_id ? db.trades.find((t) => t.id === emp.trade_id)?.name : null) ?? emp.position,
+          company: text(sel.company_override) ?? emp.company_name,
+          nationality: emp.nationality,
+          passport_number: emp.passport_number,
+          company_override: text(sel.company_override),
+        };
+      });
+
+    const base: NocRecord = existing ?? {
+      id: uid(),
+      noc_reference: null,
+      status: 'draft',
+      issuing_company_id: company.id,
+      issuing_company_name: company.name,
+      template_id: template?.id ?? null,
+      template_version_id: template ? db.nocTemplateVersions.find((v) => v.template_id === template.id && v.version_number === template.version)?.id ?? null : null,
+      template_name: template?.name ?? 'Custom NOC',
+      template_version: template?.version ?? null,
+      recipient_company: '',
+      recipient_po_box: null,
+      recipient_location: null,
+      project_name: '',
+      noc_date: '',
+      subject: '',
+      body_content: '',
+      closing_content: 'Thanks & Regards',
+      letterhead_asset_id: null,
+      seal_asset_id: null,
+      signature_asset_id: null,
+      signature_name: null,
+      signature_phone: null,
+      signature_email: null,
+      layout_config: { ...layout },
+      employees: [],
+      created_by_name: me?.name ?? null,
+      finalised_at: null,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+    base.issuing_company_id = company.id;
+    base.issuing_company_name = company.name;
+    base.template_id = template?.id ?? null;
+    base.template_name = template?.name ?? 'Custom NOC';
+    base.template_version = template?.version ?? null;
+    base.template_version_id = template ? db.nocTemplateVersions.find((v) => v.template_id === template.id && v.version_number === template.version)?.id ?? null : null;
+    base.recipient_company = (input.recipient_company ?? '').trim();
+    base.recipient_po_box = text(input.recipient_po_box);
+    base.recipient_location = text(input.recipient_location);
+    base.project_name = (input.project_name ?? '').trim();
+    base.noc_date = input.noc_date;
+    base.subject = (input.subject ?? '').trim();
+    base.body_content = (input.body_content ?? '').trim();
+    base.closing_content = (input.closing_content ?? '').trim() || 'Thanks & Regards';
+    base.letterhead_asset_id = input.letterhead_asset_id ?? null;
+    base.seal_asset_id = input.seal_asset_id ?? null;
+    base.signature_asset_id = input.signature_asset_id ?? null;
+    base.signature_name = text(input.signature_name);
+    base.signature_phone = text(input.signature_phone);
+    base.signature_email = text(input.signature_email);
+    base.layout_config = { ...layout };
+    base.employees = employees.map((e) => ({ ...e, noc_id: base.id }));
+    base.updated_at = nowISO();
+    return base;
+  },
+
+  async createNocDraft(input: NocRecordInput): Promise<NocRecord> {
+    const issues = validateNoc(input, 'draft');
+    if (issues.length > 0) throw new Error(issues[0].message);
+    const noc = this.applyNocInput(null, input);
+    db.nocRecords.push(noc);
+    saveAndEmit(['noc_record', 'noc_employee']);
+    return { ...noc, employees: noc.employees.map((e) => ({ ...e })) };
+  },
+
+  async updateNocDraft(id: string, input: NocRecordInput): Promise<NocRecord> {
+    const existing = db.nocRecords.find((r) => r.id === id);
+    if (!existing) throw new Error('NOC record not found');
+    if (existing.status !== 'draft') {
+      throw new Error('A finalised NOC is immutable — duplicate it to issue a corrected copy');
+    }
+    const issues = validateNoc(input, 'draft');
+    if (issues.length > 0) throw new Error(issues[0].message);
+    const merged = this.applyNocInput(existing, input);
+    Object.assign(existing, merged);
+    saveAndEmit(['noc_record', 'noc_employee']);
+    return { ...existing, employees: existing.employees.map((e) => ({ ...e })) };
+  },
+
+  /** Finalise: validate everything, freeze the snapshots, assign the unique
+   *  NOC-YYYY-NNNN reference (transactional in prod) and record the two
+   *  generated-document metadata rows (PRD §10). */
+  async finaliseNoc(id: string, input?: NocRecordInput): Promise<NocRecord> {
+    const existing = db.nocRecords.find((r) => r.id === id);
+    if (!existing) throw new Error('NOC record not found');
+    if (existing.status !== 'draft') throw new Error('This NOC is already finalised');
+
+    const draftInput: NocRecordInput = input ?? {
+      issuing_company_id: existing.issuing_company_id,
+      template_id: existing.template_id,
+      recipient_company: existing.recipient_company,
+      recipient_po_box: existing.recipient_po_box,
+      recipient_location: existing.recipient_location,
+      project_name: existing.project_name,
+      noc_date: existing.noc_date,
+      subject: existing.subject,
+      body_content: existing.body_content,
+      closing_content: existing.closing_content,
+      letterhead_asset_id: existing.letterhead_asset_id,
+      seal_asset_id: existing.seal_asset_id,
+      signature_asset_id: existing.signature_asset_id,
+      signature_name: existing.signature_name,
+      signature_phone: existing.signature_phone,
+      signature_email: existing.signature_email,
+      layout_config: existing.layout_config,
+      employees: existing.employees.map((e) => ({ employee_id: e.employee_id ?? '', company_override: e.company_override })),
+    };
+    const issues = validateNoc(draftInput, 'finalise');
+    if (issues.length > 0) throw new Error(issues[0].message);
+
+    const merged = this.applyNocInput(existing, draftInput);
+    Object.assign(existing, merged);
+
+    const year = Number.parseInt((existing.noc_date || '').slice(0, 4), 10) || new Date().getFullYear();
+    const refs = db.nocRecords.map((r) => r.noc_reference).filter((r): r is string => !!r);
+    existing.noc_reference = nextNocReference(refs, year);
+    existing.status = 'generated';
+    existing.finalised_at = nowISO();
+    existing.updated_at = nowISO();
+
+    // generated-document metadata (both output modes) — the PDFs themselves
+    // are regenerated on demand from this frozen snapshot
+    db.nocDocuments = db.nocDocuments.filter((d) => d.noc_id !== existing.id);
+    (['with_letterhead', 'without_letterhead'] as const).forEach((document_type) => {
+      db.nocDocuments.push({
+        id: uid(), noc_id: existing.id, document_type,
+        file_name: `${existing.noc_reference}-${document_type === 'with_letterhead' ? 'with' : 'without'}-letterhead.pdf`,
+        file_size: null,
+        storage_path: `demo://generated/${existing.id}/${document_type}`,
+        created_at: nowISO(),
+      });
+    });
+    saveAndEmit(['noc_record', 'noc_employee', 'noc_document']);
+    return { ...existing, employees: existing.employees.map((e) => ({ ...e })) };
+  },
+
+  /** Duplicate any NOC into a fresh draft (PRD §20-B) — recipient, project,
+   *  template, branding and employee selection (incl. per-employee company
+   *  overrides) all carry over; the reference stays unassigned. */
+  async duplicateNoc(id: string): Promise<NocRecord> {
+    const src = db.nocRecords.find((r) => r.id === id);
+    if (!src) throw new Error('NOC record not found');
+    const me = currentProfile();
+    const newId = uid();
+    const copy: NocRecord = {
+      ...src,
+      id: newId,
+      noc_reference: null,
+      status: 'draft',
+      finalised_at: null,
+      created_by_name: me?.name ?? src.created_by_name,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+      employees: src.employees.map((e) => ({ ...e, id: uid(), noc_id: newId })),
+    };
+    db.nocRecords.push(copy);
+    saveAndEmit(['noc_record', 'noc_employee']);
+    return { ...copy, employees: copy.employees.map((e) => ({ ...e })) };
+  },
+
+  /** Archive ↔ restore. Archived NOCs leave the default listing but keep
+   *  their history; restoring returns a finalised NOC to "generated" (a
+   *  draft-era archive returns to draft). */
+  async archiveNoc(id: string, archive = true): Promise<NocRecord> {
+    const noc = db.nocRecords.find((r) => r.id === id);
+    if (!noc) throw new Error('NOC record not found');
+    if (archive) {
+      noc.status = 'archived';
+    } else {
+      noc.status = noc.finalised_at ? 'generated' : 'draft';
+    }
+    noc.updated_at = nowISO();
+    saveAndEmit(['noc_record']);
+    return { ...noc, employees: noc.employees.map((e) => ({ ...e })) };
+  },
+
+  async getNocDocuments(nocId: string): Promise<NocDocumentMeta[]> {
+    return db.nocDocuments
+      .filter((d) => d.noc_id === nocId)
+      .sort((a, b) => a.document_type.localeCompare(b.document_type));
   },
 
   // ---- realtime ------------------------------------------------------------------------------

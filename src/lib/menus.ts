@@ -41,6 +41,16 @@ export const EXTRA_PERMISSIONS = [
     label: 'All Branches (Employees)',
     hint: "Employees page lists every branch's employees, not only the granted branches",
   },
+  {
+    key: 'noc_templates',
+    label: 'NOC Templates',
+    hint: 'Create and edit master NOC templates inside Legal / Documentation → NOCs',
+  },
+  {
+    key: 'noc_branding',
+    label: 'NOC Company Branding',
+    hint: 'Manage company letterheads, seals and signatures used by NOCs',
+  },
 ] as const satisfies readonly { key: string; label: string; hint: string }[];
 
 export type ExtraPermissionKey = (typeof EXTRA_PERMISSIONS)[number]['key'];

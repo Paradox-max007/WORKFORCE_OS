@@ -75,6 +75,15 @@ function LoadingScreen() {
 // ---------------------------------------------------------------------------
 // Main layout with animated view switching
 // ---------------------------------------------------------------------------
+// Views that share ONE page instance across an in-page switch: ICP Expiry
+// and NOC are two menus of the Legal/Documentation dropdown, and both sides
+// keep their state (ICP filters / search / sheet tab / NOC form progress)
+// only while the page stays mounted — so the animation key is shared.
+const SHARED_PAGE_KEYS: Partial<Record<AppView, string>> = {
+  icp_expiry: 'legal_docs',
+  noc: 'legal_docs',
+};
+
 function MainLayout() {
   const currentView = useAppStore((s) => s.currentView);
 
@@ -97,7 +106,10 @@ function MainLayout() {
     trade_management: <TradePage />,
     uniform_registry: <UniformRegistryPage />,
     medicine_registry: <MedicineRegistryPage />,
-    legal_docs: <LegalDocsPage />,
+    // both Legal/Documentation sub-menus render the SAME page — the section
+    // follows the active view (see LegalDocsPage)
+    icp_expiry: <LegalDocsPage />,
+    noc: <LegalDocsPage />,
     leave_requests: <LeaveRequestPage />,
     cancellation_requests: <CancellationRequestPage />,
     notifications: <NotificationPage />,
@@ -115,7 +127,7 @@ function MainLayout() {
         <main className="flex-1 p-4 md:p-6 lg:p-8">
           <AnimatePresence mode="wait">
             <motion.div
-              key={currentView}
+              key={SHARED_PAGE_KEYS[currentView] ?? currentView}
               initial={{ opacity: 0, y: 14, filter: 'blur(4px)' }}
               animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
               exit={{ opacity: 0, y: -10, filter: 'blur(4px)' }}
@@ -230,7 +242,7 @@ export default function Home() {
       {/* floating AI assistant — renders itself only while the org enabled it */}
       <AiChatWidget />
       {/* universal ICP expiry alert — flashes hourly on ANY page for accounts
-          with Legal / Documentation access (see icp-global-alert.tsx) */}
+          with ICP Expiry access (see icp-global-alert.tsx) */}
       <IcpGlobalAlert />
     </>
   );

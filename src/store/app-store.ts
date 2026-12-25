@@ -26,7 +26,8 @@ export type AppView =
   | 'trade_management'
   | 'uniform_registry'
   | 'medicine_registry'
-  | 'legal_docs'
+  | 'icp_expiry'
+  | 'noc'
   | 'leave_requests'
   | 'cancellation_requests'
   | 'notifications'
@@ -54,7 +55,8 @@ export const VIEW_TITLES: Record<AppView, string> = {
   trade_management: 'Trade / Deduction Management',
   uniform_registry: 'Uniform Registry',
   medicine_registry: 'Medicine Registry',
-  legal_docs: 'Legal / Documentation',
+  icp_expiry: 'ICP Expiry',
+  noc: 'NOC',
   leave_requests: 'Leave Requests',
   cancellation_requests: 'Cancellation Requests',
   notifications: 'Notifications Hub',
@@ -122,18 +124,14 @@ interface AppStore {
    *  Sites page "Timesheet / Time Cards" button on each site card). */
   selectedSiteId: string | null;
   /** Deep link for the ICP expiry sheet — set by the GLOBAL expiry alert's
-   *  "Go to record" button (it can fire from any page): opens Legal /
-   *  Documentation with that record's file open. Consumed once by the sheet. */
+   *  "Go to record" button (it can fire from any page): opens the ICP
+   *  Expiry menu with that record's file open. Consumed once by the sheet. */
   icpFocusRecordId: string | null;
-  /** ICP record whose DEDICATED details page is open inside Legal /
-   *  Documentation. The tracker sheet stays mounted underneath (hidden), so
+  /** ICP record whose DEDICATED details page is open inside the ICP Expiry
+   *  menu. The tracker sheet stays mounted underneath (hidden), so
    *  Back returns to the EXACT list state — filters, search, sheet tab, sort,
    *  scroll and undo history. */
   icpViewingRecordId: string | null;
-  /** Which SECTION of Legal / Documentation is open — the ICP expiry tracker
-   *  or the NOC system (PRD: NOCs live under the same menu). Switching keeps
-   *  BOTH mounted (hidden) so neither side loses its state. */
-  legalDocsSection: 'icp' | 'noc';
   /** The active NOCs inner tab (records dashboard / create / templates /
    *  company branding assets). */
   nocTab: 'records' | 'create' | 'templates' | 'assets';
@@ -182,18 +180,16 @@ interface AppStore {
   /** Site Timesheets / Time Cards page — opens the monthly document archive
    *  of one site (time card PDF + timesheet XLSX/PDF per month). */
   navigateToSiteTimesheets: (siteId: string) => void;
-  /** Legal / Documentation deep link — opens the ICP sheet with the given
+  /** ICP Expiry deep link — opens the ICP sheet with the given
    *  record's file open (the global hourly expiry alert's "Go to record").
    *  Also opens the record's DEDICATED details page directly. */
   navigateToIcpRecord: (recordId: string) => void;
   /** Clear the pending ICP deep link (one-shot consumption). */
   clearIcpFocusRecord: () => void;
-  /** Open one ICP record's dedicated details page (Legal / Documentation). */
+  /** Open one ICP record's dedicated details page (ICP Expiry menu). */
   openIcpRecord: (recordId: string) => void;
   /** Leave the details page — Back to the sheet with its state intact. */
   closeIcpRecord: () => void;
-  /** Switch Legal / Documentation between the ICP tracker and the NOCs. */
-  setLegalDocsSection: (section: 'icp' | 'noc') => void;
   /** Switch the NOCs inner tab. */
   setNocTab: (tab: 'records' | 'create' | 'templates' | 'assets') => void;
   /** Open one NOC's dedicated view page (records dashboard stays mounted). */
@@ -228,7 +224,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   selectedSiteId: null,
   icpFocusRecordId: null,
   icpViewingRecordId: null,
-  legalDocsSection: 'icp' as const,
   nocTab: 'records' as const,
   nocViewingId: null,
   nocEditingDraftId: null,
@@ -261,17 +256,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   navigateToSiteTimesheets: (siteId) =>
     set({ currentView: 'site_timesheets', selectedSiteId: siteId }),
   navigateToIcpRecord: (recordId) =>
-    set({ currentView: 'legal_docs', icpFocusRecordId: recordId, icpViewingRecordId: recordId }),
+    set({ currentView: 'icp_expiry', icpFocusRecordId: recordId, icpViewingRecordId: recordId }),
   clearIcpFocusRecord: () => set({ icpFocusRecordId: null }),
-  openIcpRecord: (recordId) => set({ currentView: 'legal_docs', icpViewingRecordId: recordId }),
+  openIcpRecord: (recordId) => set({ currentView: 'icp_expiry', icpViewingRecordId: recordId }),
   closeIcpRecord: () => set({ icpViewingRecordId: null }),
-  setLegalDocsSection: (section) => set({ legalDocsSection: section }),
   setNocTab: (tab) => set({ nocTab: tab }),
-  openNocRecord: (nocId) => set({ currentView: 'legal_docs', legalDocsSection: 'noc', nocViewingId: nocId }),
+  openNocRecord: (nocId) => set({ currentView: 'noc', nocViewingId: nocId }),
   closeNocRecord: () => set({ nocViewingId: null }),
   startNocCreate: (opts) => set({
-    currentView: 'legal_docs',
-    legalDocsSection: 'noc',
+    currentView: 'noc',
     nocTab: 'create',
     nocViewingId: null,
     nocEditingDraftId: opts?.editId ?? null,

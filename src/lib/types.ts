@@ -750,7 +750,8 @@ export interface AdminAccess {
 // ============================================================================
 // NOC — No Objection Certificates (Automated NOC Preparation System PRD)
 // ----------------------------------------------------------------------------
-// Lives under the SAME legal_docs menu permission as the ICP tracker. The
+// Lives under the NOC menu permission (its own sidebar toggle since the
+// Legal/Documentation dropdown split into ICP Expiry + NOC). The
 // whole module is snapshot-based: finalised NOCs freeze the template content
 // and every employee row so later edits to templates / employee profiles
 // never rewrite an issued document.

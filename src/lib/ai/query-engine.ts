@@ -820,11 +820,11 @@ const TABLES: Record<string, TableDef> = {
     },
   },
   icp_tracking: {
-    doc: 'ICP expiry tracking records (Legal / Documentation) — employee_name, arabic_name, unified_number (UID), profession, nationality, icp_status (e.g. ACTIVE / USED), actual_icp_expiry_date, alert_date (actual expiry − 5 calendar days), company_name, branch_name, class, tracking_status (pending|appointment_taken|emirates_id_received|cancelled|on_hold), appointment_date, appointment_booked_by_name, iloe, whi, icp_fee, fines, total_expenses (ALWAYS ILOE+WHI+ICP fee+fines, AED), icp_id, completed_at (Emirates ID received), created_by_name, created',
+    doc: 'ICP expiry tracking records (ICP Expiry menu) — employee_name, arabic_name, unified_number (UID), profession, nationality, icp_status (e.g. ACTIVE / USED), actual_icp_expiry_date, alert_date (actual expiry − 5 calendar days), company_name, branch_name, class, tracking_status (pending|appointment_taken|emirates_id_received|cancelled|on_hold), appointment_date, appointment_booked_by_name, iloe, whi, icp_fee, fines, total_expenses (ALWAYS ILOE+WHI+ICP fee+fines, AED), icp_id, completed_at (Emirates ID received), created_by_name, created',
     fields: ['employee_name', 'arabic_name', 'unified_number', 'profession', 'nationality', 'icp_status', 'actual_icp_expiry_date', 'alert_date', 'company_name', 'branch_name', 'class', 'tracking_status', 'appointment_date', 'appointment_booked_by_name', 'iloe', 'whi', 'icp_fee', 'fines', 'total_expenses', 'icp_id', 'completed_at', 'created_by_name', 'created'],
     defaultFields: ['employee_name', 'unified_number', 'company_name', 'icp_status', 'actual_icp_expiry_date', 'tracking_status'],
     defaultOrder: { field: 'actual_icp_expiry_date' },
-    menu: 'legal_docs',
+    menu: 'icp_expiry',
     fetch: async () => {
       const list = await dataApi.listIcpRecords();
       return {

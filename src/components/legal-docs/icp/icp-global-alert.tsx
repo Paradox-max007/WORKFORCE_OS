@@ -4,9 +4,9 @@
 // PULSE Workforce OS — ICP expiry alert HOST (app-shell level, universal)
 // ----------------------------------------------------------------------------
 // Mounted ONCE in the application shell (src/app/page.tsx) so the big hourly
-// expiry modal flashes on ANY page — not only while the admin sits on Legal /
-// Documentation. It appears for every signed-in account that may open the
-// Legal / Documentation menu:
+// expiry modal flashes on ANY page — not only while the admin sits on the
+// ICP Expiry menu. It appears for every signed-in account that may open the
+// ICP Expiry (Legal/Documentation) menu:
 //   • super admins — always;
 //   • normal admins — their menu permission map (Admin Management toggles).
 // The modal itself (hourly rhythm, X = next hour, "Remind me tomorrow" =
@@ -30,7 +30,7 @@ export function IcpGlobalAlert() {
   const user = useAuthStore((s) => s.user);
   const perms = useAuthStore((s) => s.menuPermissions);
   // same gate as the sidebar: super admins always, others via permission rows
-  const allowed = !!user && (user.role === 'super_admin' || menuAllows(perms, 'legal_docs'));
+  const allowed = !!user && (user.role === 'super_admin' || menuAllows(perms, 'icp_expiry'));
   const [records, setRecords] = useState<IcpTrackingRecord[] | null>(null);
 
   // eligible records — loaded on mount + refreshed every 5 minutes. A record

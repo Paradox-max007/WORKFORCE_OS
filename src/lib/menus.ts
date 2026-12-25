@@ -26,7 +26,8 @@
 
 import {
   LayoutDashboard, Users, Building2, GitBranch, Tent, CalendarCheck, Clock, Shirt,
-  FileWarning, Ban, Bell, UserSquare2, UserCog, Wallet, Banknote, BookOpenText, Wrench, Pill, Scale, Settings, type LucideIcon,
+  FileWarning, Ban, Bell, UserSquare2, UserCog, Wallet, Banknote, BookOpenText, Wrench, Pill, Scale, Settings,
+  FileStack, FileSignature, type LucideIcon,
 } from 'lucide-react';
 import type { AppView } from '@/store/app-store';
 import type { MenuPermissionMap } from '@/lib/types';
@@ -85,6 +86,7 @@ export interface MenuGroupDef {
 
 export const MENU_GROUPS: Record<string, MenuGroupDef> = {
   salary_details: { id: 'salary_details', label: 'Salary Details', icon: Wallet },
+  legal_docs: { id: 'legal_docs', label: 'Legal/Documentation', icon: Scale },
 };
 
 export const MENUS = [
@@ -101,7 +103,10 @@ export const MENUS = [
   { id: 'trade_management', label: 'Trade/Ded Management', hint: 'Trades, hourly rates & the absent deduction rule', icon: Wrench, managed: true, defaultOn: false, group: 'salary_details' },
   { id: 'uniform_registry', label: 'Uniform Registry', hint: 'Uniform tokens & renewals', icon: Shirt, managed: true, defaultOn: true },
   { id: 'medicine_registry', label: 'Medicine Registry', hint: 'Basic medicine stock & dispensing — unpaid amounts deduct from the coming salary (MED tag)', icon: Pill, managed: true, defaultOn: false },
-  { id: 'legal_docs', label: 'Legal/Documentation', hint: 'Per-company visa & legal sheets — ICP and MOHRE new-employee visa tracking', icon: Scale, managed: true, defaultOn: false },
+  // Legal/Documentation dropdown — each sub-menu carries its OWN permission
+  // (the old single legal_docs toggle was split on 2026-12-25)
+  { id: 'icp_expiry', label: 'ICP Expiry', hint: 'Per-company ICP expiry sheets — bulk paste import, appointment workflow, advance alerts & exports', icon: FileStack, managed: true, defaultOn: false, group: 'legal_docs' },
+  { id: 'noc', label: 'NOC', hint: 'No Objection Certificates — templates, company branding, guided creation & PDF output', icon: FileSignature, managed: true, defaultOn: false, group: 'legal_docs' },
   { id: 'leave_requests', label: 'Leave Requests', hint: 'Leave applications & review', icon: FileWarning, managed: true, defaultOn: false },
   { id: 'cancellation_requests', label: 'Cancellations', hint: 'Employee deletion requests', icon: Ban, managed: true, defaultOn: false },
   { id: 'notifications', label: 'Notifications', hint: 'Alerts & announcements', icon: Bell, managed: true, defaultOn: false },
@@ -145,6 +150,30 @@ export function menuRenderList(menus: readonly MenuDef[]): MenuEntry[] {
 
 /** Permission-managed menu ids (the super-admin toggle list). */
 export type MenuKey = Extract<(typeof MENUS)[number], { managed: true }>['id'];
+
+/** Menu keys that were split into finer-grained menus (2026-12-25: the
+ *  single Legal/Documentation menu became the icp_expiry + noc pair under
+ *  one dropdown). A stored grant for a legacy key grandfather-grants every
+ *  new key that has NO explicit row of its own yet — demo localStorage DBs
+ *  and prod databases keep working through the transition. */
+export const LEGACY_MENU_SPLITS: readonly { legacyKey: string; newKeys: readonly string[] }[] = [
+  { legacyKey: 'legal_docs', newKeys: ['icp_expiry', 'noc'] },
+];
+
+/** Fold legacy split grants into a permission map being built from RAW
+ *  store rows: for each split, an allowed legacy row grants every new key
+ *  that has no explicit row yet (explicit rows — even false — always win). */
+export function legacyMenuGrants(rows: readonly { menu_key: string; allowed: boolean }[]): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const { legacyKey, newKeys } of LEGACY_MENU_SPLITS) {
+    const legacy = rows.find((r) => r.menu_key === legacyKey);
+    if (!legacy || !legacy.allowed) continue;
+    for (const k of newKeys) {
+      if (!rows.some((r) => r.menu_key === k)) out[k] = true;
+    }
+  }
+  return out;
+}
 
 /** Ordered list of toggleable menu keys — the Admin Management permission list. */
 export const MENU_KEYS: readonly MenuKey[] = MENUS.filter((m) => m.managed).map((m) => m.id as MenuKey);

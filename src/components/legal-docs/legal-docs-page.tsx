@@ -1,74 +1,58 @@
 'use client';
 
 // ============================================================================
-// PULSE Workforce OS — Legal / Documentation (controlled-access menu)
+// PULSE Workforce OS — Legal / Documentation (ICP Expiry + NOC menus)
 // ----------------------------------------------------------------------------
-// TWO sections share this menu (PRD: Automated NOC Preparation System):
-//   • ICP / EXPIRY MANAGEMENT — the editable per-company ICP expiry
+// The sidebar Legal/Documentation DROPDOWN opens two separately-permissioned
+// sub-menus (2026-12-25 PRD):
+//   • ICP EXPIRY (icp_expiry) — the editable per-company ICP expiry
 //     spreadsheets, bulk ICP paste imports, the 5-calendar-day advance
 //     calculation, the appointment workflow, Excel / PDF exports and the
 //     per-worker document vault (20261218 PRD).
-//   • NOCs — the No Objection Certificate system: template management,
+//   • NOC (noc) — the No Objection Certificate system: template management,
 //     company branding assets, guided creation with live A4 preview,
 //     immutable finalisation and dual-mode PDF output (20261224 PRD).
 //
-// Both sections stay MOUNTED (hidden) while switching — the ICP tracker
+// Both menus render THIS page — the open section follows the active view and
+// both sections stay MOUNTED (hidden) while switching, so the ICP tracker
 // keeps its filters / search / sheet tab / sort / scroll / undo history and
 // the NOC creation form keeps its progress. Opening a record's file swaps in
 // its DEDICATED details page the same way (hidden, not unmounted).
 // ============================================================================
 
-import { FileStack, Scale } from 'lucide-react';
-import { PageHeader } from '@/components/shared/primitives';
 import { useAppStore } from '@/store/app-store';
+import { PageHeader } from '@/components/shared/primitives';
 import { IcpRecordDetailsPage } from './icp/icp-record-details-page';
 import { IcpTrackerPage } from './icp/icp-tracker-page';
 import { NocsPage } from './nocs/nocs-page';
-import { cn } from '@/lib/utils';
 
 export function LegalDocsPage() {
+  // which Legal/Documentation sub-menu is open — the sidebar dropdown sets
+  // the view; the old in-page section switcher is gone
+  const currentView = useAppStore((s) => s.currentView);
   // the record whose dedicated details page is open (null = the sheet list)
   const viewingRecordId = useAppStore((s) => s.icpViewingRecordId);
   const closeIcpRecord = useAppStore((s) => s.closeIcpRecord);
-  const section = useAppStore((s) => s.legalDocsSection);
-  const setSection = useAppStore((s) => s.setLegalDocsSection);
+  const isNoc = currentView === 'noc';
 
   return (
     <div className="w-full space-y-6">
-      <PageHeader
-        title="Legal / Documentation"
-        description="ICP expiry management with hourly alerts five days before expiry, plus the NOC preparation system — templates, company branding and dual-mode PDF output."
-      />
+      {isNoc ? (
+        <PageHeader
+          title="NOC"
+          description="No Objection Certificate system — templates, company branding, guided creation with live A4 preview, immutable finalisation and dual-mode PDF output."
+        />
+      ) : (
+        <PageHeader
+          title="ICP Expiry"
+          description="Per-company ICP expiry management — bulk paste imports, the 5-calendar-day advance alert, the appointment workflow, Excel / PDF exports and the per-worker document vault."
+        />
+      )}
 
-      {/* section switch — ICP tracker ↔ NOC system. Both stay mounted so
-          switching NEVER resets the ICP sheet state (PRD §3). */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card/95 p-1.5 shadow-sm">
-        <button
-          type="button"
-          onClick={() => setSection('icp')}
-          className={cn(
-            'flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors',
-            section === 'icp' ? 'bg-brand text-white shadow-sm' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-          )}
-          aria-current={section === 'icp' ? 'page' : undefined}
-        >
-          <FileStack size={15} aria-hidden /> ICP / Expiry
-        </button>
-        <button
-          type="button"
-          onClick={() => setSection('noc')}
-          className={cn(
-            'flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors',
-            section === 'noc' ? 'bg-brand text-white shadow-sm' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-          )}
-          aria-current={section === 'noc' ? 'page' : undefined}
-        >
-          <Scale size={15} aria-hidden /> NOCs
-        </button>
-      </div>
-
-      {/* ---- ICP section (20261218 PRD) — original functionality intact ---- */}
-      <div className={section === 'icp' ? undefined : 'hidden'}>
+      {/* ---- ICP Expiry section (20261218 PRD) — original functionality intact.
+              Stays mounted (hidden) while the NOC menu is open so the sheet
+              state survives the switch. */}
+      <div className={isNoc ? 'hidden' : undefined}>
         <div className={viewingRecordId ? 'hidden' : undefined}>
           <IcpTrackerPage />
         </div>
@@ -80,8 +64,9 @@ export function LegalDocsPage() {
         )}
       </div>
 
-      {/* ---- NOC section (Automated NOC Preparation System PRD) ---- */}
-      <div className={section === 'noc' ? undefined : 'hidden'}>
+      {/* ---- NOC section (Automated NOC Preparation System PRD) — stays
+              mounted (hidden) while the ICP Expiry menu is open. */}
+      <div className={isNoc ? undefined : 'hidden'}>
         <NocsPage />
       </div>
     </div>

@@ -216,7 +216,7 @@ export function NocAssetsPage() {
         <p className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
           <ShieldCheck size={14} aria-hidden />
           Read-only — managing branding needs the <span className="font-semibold">NOC Company Branding</span> grant
-          (Admin Management → Legal / Documentation → NOC system extras).
+          (Admin Management → NOC → NOC system extras).
         </p>
       )}
 

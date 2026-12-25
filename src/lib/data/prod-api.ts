@@ -93,7 +93,7 @@ import {
   type WarningVM,
 } from '@/lib/types';
 import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_SITE_SETTINGS } from '@/lib/types';
-import { MENUS, defaultPermissionMap, permissionLabel, type PermissionKey } from '@/lib/menus';
+import { MENUS, defaultPermissionMap, legacyMenuGrants, permissionLabel, type PermissionKey } from '@/lib/menus';
 
 const sb = () => {
   if (!supabase) throw new Error('Supabase is not configured');
@@ -413,8 +413,15 @@ export const prodApi = {
     // start from the menu config defaults (lib/menus.ts) so newly added
     // sidebar menus appear for every admin until a super admin toggles them
     const map = defaultPermissionMap();
-    (data ?? []).forEach((row: { menu_key: keyof MenuPermissionMap; allowed: boolean }) => {
-      if (row.menu_key in map) map[row.menu_key] = row.allowed;
+    const rows = (data ?? []) as { menu_key: string; allowed: boolean }[];
+    rows.forEach((row) => {
+      if (row.menu_key in map) map[row.menu_key as keyof MenuPermissionMap] = row.allowed;
+    });
+    // grandfather pre-split grants (the old single legal_docs menu became
+    // the icp_expiry + noc pair) for databases not yet migrated — an
+    // explicit row for a new key always wins
+    Object.entries(legacyMenuGrants(rows)).forEach(([k, v]) => {
+      if (k in map) (map as unknown as Record<string, boolean>)[k] = v;
     });
     return map;
   },
@@ -1864,7 +1871,7 @@ export const prodApi = {
 
   // ---- NOC — No Objection Certificates (Automated NOC Preparation PRD) ------
   // All business rules live in the 20261224 noc_* RPCs (permission-gated on
-  // legal_docs, template versioning, snapshot finalisation and the
+  // the noc menu, template versioning, snapshot finalisation and the
   // transactional NOC-YYYY-NNNN numbering). The client only relays payloads.
 
   async searchNocEmployees(query: string): Promise<NocEmployeeSearchRow[]> {

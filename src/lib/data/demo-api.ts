@@ -144,7 +144,7 @@ import {
   syncMedicinePeriod,
   tradesWithRates,
 } from './demo-salary';
-import { MENUS, defaultPermissionMap, permissionLabel, type PermissionKey } from '@/lib/menus';
+import { MENUS, defaultPermissionMap, legacyMenuGrants, permissionLabel, type PermissionKey } from '@/lib/menus';
 import { maskApiKey } from '@/lib/types';
 import { getEmployeeSiteForDate, indexRecords } from '@/lib/site-timeline';
 import { nextNocReference, validateNoc } from '@/lib/noc';
@@ -738,9 +738,13 @@ export const demoApi = {
     // config defaults first (lib/menus.ts) — new sidebar menus automatically
     // visible per their defaultOn flag until a super admin toggles them
     const map = defaultPermissionMap();
-    db.menuPermissions
-      .filter((x) => x.profile_id === profileId)
-      .forEach((x) => { if (x.menu_key in map) map[x.menu_key] = x.allowed; });
+    const rows = db.menuPermissions.filter((x) => x.profile_id === profileId);
+    rows.forEach((x) => { if (x.menu_key in map) map[x.menu_key] = x.allowed; });
+    // grandfather pre-split grants (the old single legal_docs menu became
+    // the icp_expiry + noc pair) — an explicit row for a new key always wins
+    Object.entries(legacyMenuGrants(rows)).forEach(([k, v]) => {
+      if (k in map) (map as unknown as Record<string, boolean>)[k] = v;
+    });
     return map;
   },
 
@@ -2923,14 +2927,18 @@ export const demoApi = {
   /** The hourly notification tick (PRD §7) — demo mode runs it from the page
    *  + a 5-minute interval; the cycle-key log keeps delivery idempotent (one
    *  notification per record × recipient × hour). Recipients = every active
-   *  profile with Legal / Documentation access. Returns rows created. */
+   *  profile with ICP Expiry access. Returns rows created. */
   async processIcpNotifications(): Promise<number> {
-    const menu = MENUS.find((m) => m.id === 'legal_docs');
+    const menu = MENUS.find((m) => m.id === 'icp_expiry');
     const fallback = menu?.defaultOn ?? false;
     const recipients = db.profiles.filter((p) => {
       if (p.role === 'super_admin') return true;
-      const row = db.menuPermissions.find((m) => m.profile_id === p.id && m.menu_key === 'legal_docs');
-      return row ? row.allowed : fallback;
+      const rows = db.menuPermissions.filter((x) => x.profile_id === p.id);
+      // explicit icp_expiry row wins; a pre-split legal_docs grant carries
+      // over until the super admin records explicit rows (legacyMenuGrants)
+      const row = rows.find((x) => x.menu_key === 'icp_expiry');
+      if (row) return row.allowed;
+      return legacyMenuGrants(rows).icp_expiry === true || fallback;
     });
     if (recipients.length === 0) return 0;
 
@@ -2951,7 +2959,7 @@ export const demoApi = {
             id: uid(),
             profile_id: p.id,
             title: `ICP expiring — ${r.employee_name}`,
-            message: `UID ${r.unified_number || '—'} · ${cname}${r.branch_name ? ` · ${r.branch_name}` : ''} — actual ICP expiry ${r.actual_icp_expiry_date}, alerts began ${r.calculated_expiry_date} (expiry − 5 days). Status: ${ICP_STATUS_LABEL[r.tracking_status] ?? r.tracking_status}. Open Legal / Documentation → ICP Expiry to book the appointment.`,
+            message: `UID ${r.unified_number || '—'} · ${cname}${r.branch_name ? ` · ${r.branch_name}` : ''} — actual ICP expiry ${r.actual_icp_expiry_date}, alerts began ${r.calculated_expiry_date} (expiry − 5 days). Status: ${ICP_STATUS_LABEL[r.tracking_status] ?? r.tracking_status}. Open Legal/Documentation → ICP Expiry to book the appointment.`,
             type: 'icp',
             read: false,
             is_hidden: false,

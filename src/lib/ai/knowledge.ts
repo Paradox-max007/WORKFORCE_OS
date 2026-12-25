@@ -69,7 +69,7 @@ MODULES
   • Advance Book — advance ledger: given date, amount, cut month/year, cleared/due status, source (manual / time-card carryover).
   • Trade/Ded Management — trades with hourly rates per role (standard/team leader/supervisor) and experience tier; the absent-deduction rule (first N absences free, AED X per absence after).
 - Uniform Registry: uniform tokens & renewals per employee.
-- Legal/Documentation: ICP expiry management — per-company ICP tracking sheets (worker, UID, ICP status, actual expiry, alert date = expiry − 5 calendar days, appointment workflow, ILOE / WHI / ICP fee / fines with TOTAL always computed as their sum), the shared worker document vault and a universal hourly expiry pop-up.
+- Legal/Documentation (sidebar dropdown, two separately-permissioned menus): ICP Expiry — per-company ICP tracking sheets (worker, UID, ICP status, actual expiry, alert date = expiry − 5 calendar days, appointment workflow, ILOE / WHI / ICP fee / fines with TOTAL always computed as their sum), the shared worker document vault and a universal hourly expiry pop-up; NOC — No Objection Certificates (templates, company branding, guided creation, finalised PDF output).
 - Leave Requests: casual/annual/sick/other with approval flow.
 - Notifications: request/warning/fine alerts.
 - Admin Management: accounts, roles (super_admin/admin), per-menu permissions, branch supervision and direct site access. The snapshot below carries each admin's EXACT grants — effective menu permissions, supervised branches, directly assigned sites (super admins: everything).
@@ -128,9 +128,9 @@ export async function buildAiKnowledgeBase(scope: AiScope): Promise<AiKnowledgeB
     // the admin directory (emails + grants of every account) stays with
     // unrestricted viewers — super admin / All-Branches grant only
     scope.unrestricted ? dataApi.listAdminAccess() : Promise.resolve([] as AdminAccess[]),
-    // the ICP tracking sheets (Legal / Documentation) — only fetched for
+    // the ICP tracking sheets (ICP Expiry menu) — only fetched for
     // viewers with that menu permission
-    scope.menuAccess('legal_docs') ? dataApi.listIcpRecords() : Promise.resolve([] as IcpTrackingRecord[]),
+    scope.menuAccess('icp_expiry') ? dataApi.listIcpRecords() : Promise.resolve([] as IcpTrackingRecord[]),
   ]);
 
   const val = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
@@ -388,8 +388,8 @@ interface SnapshotInput {
   advanceBook: { records: { full_name: string; employee_code: string; amount: number; given_date: string; cut_year: number; cut_month: number; note: string | null; cleared: boolean; overdue: boolean; from_time_card?: boolean }[]; totals: { due_count: number; due_amount: number; overdue_count: number; overdue_amount: number; cleared_count: number; cleared_amount: number } } | null;
   deductionSettings: { absent_free_days: number; absent_deduction_amount: number; updated_by_name: string | null } | null;
   siteDocuments: SiteDocSummary[];
-  /** ICP tracking records (Legal / Documentation) — only populated for
-   *  viewers with the legal_docs menu permission */
+  /** ICP tracking records (ICP Expiry menu) — only populated for
+   *  viewers with the icp_expiry menu permission */
   icpRecords: IcpTrackingRecord[];
 }
 
@@ -465,10 +465,10 @@ export function formatSiteDocuments(
 }
 
 
-/** Snapshot section: the ICP tracking sheets (Legal / Documentation). */
+/** Snapshot section: the ICP tracking sheets (ICP Expiry menu). */
 function formatIcpSection(records: IcpTrackingRecord[]): string {
   if (records.length === 0) {
-    return 'ICP TRACKING (Legal / Documentation — 0 records): the sheets carry no ICP expiry records yet.';
+    return 'ICP TRACKING (ICP Expiry — 0 records): the sheets carry no ICP expiry records yet.';
   }
   const lines = records.map((r) => {
     const bits = [r.employee_name, `UID ${r.unified_number}`, r.company_name];
@@ -486,7 +486,7 @@ function formatIcpSection(records: IcpTrackingRecord[]): string {
     return `- ${bits.join(' · ')}`;
   });
   return [
-    `ICP TRACKING (Legal / Documentation — ${records.length} record(s); alert date = actual expiry − 5 calendar days; TOTAL EXPENSES = ILOE + WHI + ICP fee + FINES)`,
+    `ICP TRACKING (ICP Expiry — ${records.length} record(s); alert date = actual expiry − 5 calendar days; TOTAL EXPENSES = ILOE + WHI + ICP fee + FINES)`,
     ...lines,
   ].join('\n');
 }
@@ -630,8 +630,8 @@ function buildSnapshotText(d: SnapshotInput, scope: AiScope): string {
     gated('trade_management', 'DEDUCTION RULE', () => `DEDUCTION RULE — first ${d.deductionSettings?.absent_free_days} absence(s) per month free, then AED ${d.deductionSettings?.absent_deduction_amount} per absence${d.deductionSettings?.updated_by_name ? ` · last updated by ${d.deductionSettings.updated_by_name}` : ''}`);
   }
 
-  // ICP tracking sheets (Legal / Documentation)
-  gated('legal_docs', 'ICP TRACKING', () => formatIcpSection(d.icpRecords));
+  // ICP tracking sheets (ICP Expiry menu)
+  gated('icp_expiry', 'ICP TRACKING', () => formatIcpSection(d.icpRecords));
 
   return sections.join('\n\n');
 }

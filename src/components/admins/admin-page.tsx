@@ -11,8 +11,8 @@
 
 import { motion } from 'framer-motion';
 import {
-  Building2, Calendar, Crown, Eye, EyeOff, GitBranch,
-  KeyRound, Loader2, Lock, Mail, Pencil, Plus, Scale, Search, Shield,
+  Building2, Calendar, Crown, Eye, EyeOff, FileSignature, GitBranch,
+  KeyRound, Loader2, Lock, Mail, Pencil, Plus, Search, Shield,
   Trash2, User, Users, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -1623,17 +1623,17 @@ function PermissionsDialog({
                   </div>
                 )}
 
-                {/* ---- fine-grained NOC grants embedded under the Legal /
-                    Documentation menu row — templates + company branding are
-                    configurable extras on top of the base legal_docs access. */}
-                {key === 'legal_docs' && perms !== null && (
+                {/* ---- fine-grained NOC grants embedded under the NOC menu
+                    row — templates + company branding are configurable extras
+                    on top of the base noc access. */}
+                {key === 'noc' && perms !== null && (
                   <div className="ml-5 mr-1 mb-1.5 overflow-hidden rounded-lg border border-brand/20 bg-brand/[0.03]">
                     <div className="border-b border-brand/15 bg-brand/[0.05] px-3 py-2">
                       <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand">
-                        <Scale size={11} aria-hidden /> NOC system extras
+                        <FileSignature size={11} aria-hidden /> NOC system extras
                       </p>
                       <p className="mt-0.5 text-[11px] leading-tight text-muted-foreground">
-                        Every admin with Legal / Documentation can view, create, finalise and download NOCs —
+                        Every admin with NOC access can view, create, finalise and download NOCs —
                         these switches additionally unlock master template editing and the company branding library.
                       </p>
                     </div>

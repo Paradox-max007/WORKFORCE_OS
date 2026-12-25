@@ -92,6 +92,7 @@ import {
   type AdminAccess,
   type WorkingHoursMonth,
 } from '@/lib/types';
+import { DEFAULT_NOC_LAYOUT } from '@/lib/types';
 import {
   addDaysStr,
   db,
@@ -3850,7 +3851,7 @@ export const demoApi = {
     if (!body) throw new Error('Body content is required');
     const company = input.company_id ? db.companies.find((c) => c.id === input.company_id) : undefined;
     if (input.company_id && !company) throw new Error('Issuing company not found');
-    const layout = input.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
+    const layout = input.layout_config ?? { ...DEFAULT_NOC_LAYOUT };
     const text = (v: string | null | undefined): string | null => {
       const t = (v ?? '').trim();
       return t ? t : null;
@@ -4009,7 +4010,7 @@ export const demoApi = {
     const company = db.companies.find((c) => c.id === input.issuing_company_id);
     if (!company) throw new Error('Issuing company not found');
     const template = input.template_id ? db.nocTemplates.find((t) => t.id === input.template_id) ?? null : null;
-    const layout = input.layout_config ?? template?.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
+    const layout = input.layout_config ?? template?.layout_config ?? { ...DEFAULT_NOC_LAYOUT };
     const text = (v: string | null | undefined): string | null => {
       const t = (v ?? '').trim();
       return t ? t : null;

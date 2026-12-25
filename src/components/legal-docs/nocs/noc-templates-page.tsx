@@ -29,6 +29,7 @@ import { EmptyState, SkeletonRows } from '@/components/shared/primitives';
 import { dataApi } from '@/lib/data';
 import { NOC_PLACEHOLDERS } from '@/lib/noc';
 import type { Company, NocTemplate, NocTemplateInput, NocTemplateVersion } from '@/lib/types';
+import { DEFAULT_NOC_LAYOUT, NOC_FOOTER_TAGLINE } from '@/lib/types';
 import { useAuthStore } from '@/store/auth-store';
 import { useRealtimeVersion } from '@/store/realtime';
 import { cn } from '@/lib/utils';
@@ -43,6 +44,9 @@ interface EditorState {
   closing: string;
   headerReserve: number;
   footerReserve: number;
+  footerTagline: string;
+  issuerAddress: string;
+  issuerWebsite: string;
   isActive: boolean;
 }
 
@@ -53,9 +57,12 @@ const blankEditor = (): EditorState => ({
   companyId: 'any',
   subject: 'NO OBJECTION CERTIFICATE',
   body: '',
-  closing: 'Thanks & Regards',
-  headerReserve: 42,
-  footerReserve: 20,
+  closing: 'Thanks & Regard',
+  headerReserve: DEFAULT_NOC_LAYOUT.letterhead_reserve_mm,
+  footerReserve: DEFAULT_NOC_LAYOUT.footer_reserve_mm,
+  footerTagline: NOC_FOOTER_TAGLINE,
+  issuerAddress: '',
+  issuerWebsite: '',
   isActive: true,
 });
 
@@ -107,8 +114,11 @@ export function NocTemplatesPage() {
       subject: tpl.subject,
       body: tpl.body_content,
       closing: tpl.closing_content,
-      headerReserve: tpl.layout_config?.letterhead_reserve_mm ?? 42,
-      footerReserve: tpl.layout_config?.footer_reserve_mm ?? 20,
+      headerReserve: tpl.layout_config?.letterhead_reserve_mm ?? DEFAULT_NOC_LAYOUT.letterhead_reserve_mm,
+      footerReserve: tpl.layout_config?.footer_reserve_mm ?? DEFAULT_NOC_LAYOUT.footer_reserve_mm,
+      footerTagline: tpl.layout_config?.footer_tagline ?? NOC_FOOTER_TAGLINE,
+      issuerAddress: tpl.layout_config?.issuer_address ?? '',
+      issuerWebsite: tpl.layout_config?.issuer_website ?? '',
       isActive: tpl.is_active,
     } : blankEditor());
   };
@@ -126,8 +136,11 @@ export function NocTemplatesPage() {
         body_content: editor.body,
         closing_content: editor.closing,
         layout_config: {
-          letterhead_reserve_mm: Math.min(120, Math.max(30, editor.headerReserve || 42)),
-          footer_reserve_mm: Math.min(60, Math.max(14, editor.footerReserve || 20)),
+          letterhead_reserve_mm: Math.min(120, Math.max(30, editor.headerReserve || DEFAULT_NOC_LAYOUT.letterhead_reserve_mm)),
+          footer_reserve_mm: Math.min(60, Math.max(14, editor.footerReserve || DEFAULT_NOC_LAYOUT.footer_reserve_mm)),
+          footer_tagline: editor.footerTagline.trim(),
+          issuer_address: editor.issuerAddress.trim() || null,
+          issuer_website: editor.issuerWebsite.trim() || null,
         },
         is_active: editor.isActive,
       };
@@ -225,7 +238,7 @@ export function NocTemplatesPage() {
                 <span className="rounded-full bg-muted px-2 py-0.5">{tpl.company_name ?? 'All companies'}</span>
                 <span className="rounded-full bg-muted px-2 py-0.5">v{tpl.version}</span>
                 <span className="rounded-full bg-muted px-2 py-0.5">
-                  {tpl.layout_config?.letterhead_reserve_mm ?? 42}mm header reserve
+                  {tpl.layout_config?.letterhead_reserve_mm ?? DEFAULT_NOC_LAYOUT.letterhead_reserve_mm}mm header reserve
                 </span>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3">
@@ -330,6 +343,30 @@ export function NocTemplatesPage() {
                     onChange={(e) => setEditor({ ...editor, footerReserve: Number(e.target.value) })} />
                 </div>
               </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-tagline">Footer tagline</Label>
+                <Input id="tpl-tagline" value={editor.footerTagline} onChange={(e) => setEditor({ ...editor, footerTagline: e.target.value })}
+                  placeholder={NOC_FOOTER_TAGLINE} />
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  Centred in the footer bar of every soft-copy page (the built-in letterhead's strip).
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="tpl-address">Issuer address (letterhead)</Label>
+                  <Input id="tpl-address" value={editor.issuerAddress} onChange={(e) => setEditor({ ...editor, issuerAddress: e.target.value })}
+                    placeholder="P.O. Box 97480, Sharjah, UAE" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="tpl-website">Issuer website (letterhead)</Label>
+                  <Input id="tpl-website" value={editor.issuerWebsite} onChange={(e) => setEditor({ ...editor, issuerWebsite: e.target.value })}
+                    placeholder="www.company.example" />
+                </div>
+              </div>
+              <p className="rounded-lg border bg-muted/30 px-3 py-2 text-[11px] leading-snug text-muted-foreground">
+                Address + website print on the built-in letterhead's side zones; the phone and email come from each
+                NOC's signatory block. Uploaded letterhead artwork replaces the built-in design entirely.
+              </p>
               <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-2.5">
                 <div>
                   <p className="text-sm font-medium">Active</p>

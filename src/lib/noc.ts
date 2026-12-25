@@ -89,6 +89,38 @@ export function renderNocText(text: string, ctx: NocPlaceholderContext): string 
   });
 }
 
+/** One run of a rendered paragraph — `bold` marks the issuer-name emphasis
+ *  the reference letter carries mid-declaration. */
+export interface NocTextSegment {
+  text: string;
+  bold: boolean;
+}
+
+/** Split a rendered text into normal / bold runs around every occurrence of
+ *  `boldNeedle` (the issuing company name) so the PDF engine and the live
+ *  preview can both print "we M/s ASM CONTRACTING LLC, take all…" with the
+ *  company name in bold, exactly like the reference letter. */
+export function splitBoldSegments(text: string, boldNeedle: string | null | undefined): NocTextSegment[] {
+  if (!text) return [];
+  const needle = (boldNeedle ?? '').trim();
+  if (!needle || needle === '—' || !text.includes(needle)) {
+    return [{ text, bold: false }];
+  }
+  const segments: NocTextSegment[] = [];
+  let rest = text;
+  while (rest.length) {
+    const idx = rest.indexOf(needle);
+    if (idx === -1) {
+      segments.push({ text: rest, bold: false });
+      break;
+    }
+    if (idx > 0) segments.push({ text: rest.slice(0, idx), bold: false });
+    segments.push({ text: needle, bold: true });
+    rest = rest.slice(idx + needle.length);
+  }
+  return segments;
+}
+
 // ---------------------------------------------------------------------------
 // Reference numbering — NOC-YYYY-NNNN (PRD §20-A)
 // ---------------------------------------------------------------------------
@@ -163,12 +195,14 @@ export function validateNoc(input: {
 
 // ---------------------------------------------------------------------------
 // Standard declaration (seeded into the default template — editable, never
-// hardcoded into the renderer; PRD §6.2)
+// hardcoded into the renderer; PRD §6.2). Wording follows the reference NOC
+// letter: the issuing company renders BOLD mid-paragraph in both the PDF and
+// the live preview.
 // ---------------------------------------------------------------------------
 
-export const NOC_DEFAULT_BODY = `We want the following workers of our organization to work with your company. Our company takes full responsibility for workers' salaries, welfare, and other requirements. In case of any injury or untoward incident at the site, we {{issuing_company}} take all liabilities and claims and take full responsibility for our workers.`;
+export const NOC_DEFAULT_BODY = `We would like the following workers of our organization to work with your company. Our company takes full responsibility for our workers as regards to their salary, welfare and any other requirements. In case of any injury or untoward incident at site we M/s {{issuing_company}}, take all Liabilities & Claims and take full responsibility for our workers.`;
 
-export const NOC_DEFAULT_CLOSING = 'Thanks & Regards';
+export const NOC_DEFAULT_CLOSING = 'Thanks & Regard';
 
 // ---------------------------------------------------------------------------
 // Misc display helpers

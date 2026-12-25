@@ -43,7 +43,7 @@ import {
 } from '@/lib/types';
 import { ABSENT_DEDUCTION_FREE_DAYS, ABSENT_DEDUCTION_RATE, DEFAULT_NOC_LAYOUT, DEFAULT_SITE_SETTINGS } from '@/lib/types';
 import { calcIcpAlertDate, cleanIcpNationality, icpTotal } from '@/lib/icp';
-import { NOC_DEFAULT_BODY, NOC_DEFAULT_CLOSING } from '@/lib/noc';
+import { NOC_DEFAULT_BODY, NOC_DEFAULT_CLOSING, nextNocReference } from '@/lib/noc';
 import { refreshPayrollPeriod } from './demo-salary';
 
 export interface DemoProfile extends Profile {
@@ -300,6 +300,12 @@ export interface DemoUniformMaterial {
 
 /** Default NOC templates every demo starts with (PRD §5 step 2 examples).
  *  Company-independent (company_id null) so they heal into ANY database. */
+
+/** The pre-restyle default declaration — matched by the localStorage heal to
+ *  refresh master templates that still carry it (frozen NOC snapshots keep
+ *  whatever they were issued with). */
+const LEGACY_NOC_DEFAULT_BODY = `We want the following workers of our organization to work with your company. Our company takes full responsibility for workers' salaries, welfare, and other requirements. In case of any injury or untoward incident at the site, we {{issuing_company}} take all liabilities and claims and take full responsibility for our workers.`;
+
 export function defaultNocTemplates(): NocTemplate[] {
   const t = nowISO();
   const mk = (
@@ -398,10 +404,13 @@ export function buildDemoSeal(companyName: string): string | null {
     g.fillStyle = '#1e3a8a'; g.fill();
   };
   tri(52, 1); tri(S - 52, -1);
-  // initials + company name
-  const initials = companyName
-    .split(/\s+/).filter((w) => /[a-z0-9]/i.test(w[0] ?? ''))
-    .map((w) => w[0]!.toUpperCase()).slice(0, 3).join('') || 'NOC';
+  // initials — the company's brand word when it is short ("ASM Contracting
+  // LLC" → "ASM", matching the built-in letterhead), else classic initials
+  const sealWords = companyName.trim().split(/\s+/).filter((w) => /[a-z0-9]/i.test(w[0] ?? ''));
+  const firstWord = (sealWords[0] ?? 'NOC').replace(/[^a-z0-9]/gi, '');
+  const initials = (firstWord.length >= 2 && firstWord.length <= 3
+    ? firstWord.toUpperCase()
+    : sealWords.map((w) => w[0]!.toUpperCase()).slice(0, 3).join('')) || 'NOC';
   g.fillStyle = '#1e3a8a';
   g.font = `bold ${initials.length > 2 ? 88 : 104}px Georgia, serif`;
   g.textAlign = 'center';
@@ -447,9 +456,13 @@ export function buildDemoSignature(_signatory: string): string | null {
   return canvas.toDataURL('image/png');
 }
 
-/** Default per-company branding assets for the demo (one of each kind; the
- *  first letterhead / seal / signature of a company is its default). */
-export function defaultNocAssetsForCompany(company: Company): NocCompanyAsset[] {
+/** Default per-company branding assets for the demo. ASM Contracting LLC
+ *  (the reference-letter restyle showcase) stores NO letterhead — its soft
+ *  copy carries the BUILT-IN vector letterhead from lib/noc-letterhead.ts. */
+export function defaultNocAssetsForCompany(
+  company: Company,
+  opts?: { withoutLetterhead?: boolean },
+): NocCompanyAsset[] {
   const t = nowISO();
   const mk = (
     asset_type: 'letterhead' | 'seal' | 'signature', asset_name: string,
@@ -465,10 +478,75 @@ export function defaultNocAssetsForCompany(company: Company): NocCompanyAsset[] 
     created_at: t,
   });
   return [
-    mk('letterhead', `${company.name} — Letterhead`, buildDemoLetterhead(company.name), true),
+    ...(opts?.withoutLetterhead ? [] : [
+      mk('letterhead', `${company.name} — Letterhead`, buildDemoLetterhead(company.name), true),
+    ]),
     mk('seal', `${company.name} — Company Seal`, buildDemoSeal(company.name), true),
     mk('signature', 'Authorised Signature', buildDemoSignature('Authorised Signatory'), true),
   ];
+}
+
+/** The demo NOC cloned from the reference letter (ASM Contracting LLC →
+ *  LEADERS-FORT CONTRACTING LLC, project SIDRA) — showcases the built-in
+ *  letterhead + the restyled format. Shared by the fresh seed AND the
+ *  localStorage heal so existing demo databases receive it too. */
+export function buildAsmDemoNoc(
+  asm: Company,
+  template: Pick<NocTemplate, 'id' | 'name' | 'version' | 'subject' | 'body_content' | 'closing_content'> | null,
+  templateVersionId: string | null,
+  createdBy: string,
+  nocReference: string,
+  nocDate: string,
+  finalisedAt: string,
+  branding?: { sealAssetId?: string | null; signatureAssetId?: string | null },
+): NocRecord {
+  const id = uid();
+  return {
+    id,
+    noc_reference: nocReference,
+    status: 'generated',
+    issuing_company_id: asm.id,
+    issuing_company_name: asm.name,
+    template_id: template?.id ?? null,
+    template_version_id: templateVersionId,
+    template_name: template?.name ?? 'Standard NOC',
+    template_version: template?.version ?? 1,
+    recipient_company: 'LEADERS-FORT CONTRACTING LLC',
+    recipient_po_box: '122505',
+    recipient_location: 'Dubai, UAE',
+    project_name: 'SIDRA',
+    noc_date: nocDate,
+    subject: template?.subject ?? 'NO OBJECTION CERTIFICATE',
+    body_content: template?.body_content ?? NOC_DEFAULT_BODY,
+    closing_content: template?.closing_content ?? NOC_DEFAULT_CLOSING,
+    letterhead_asset_id: null, // → the built-in letterhead in soft copy
+    seal_asset_id: branding?.sealAssetId ?? null,
+    signature_asset_id: branding?.signatureAssetId ?? null,
+    signature_name: 'Ms. Mafeeda',
+    signature_phone: '050 797 4153',
+    signature_email: 'noc@asmcontracting.ae',
+    layout_config: {
+      ...DEFAULT_NOC_LAYOUT,
+      issuer_address: 'P.O. Box 97480, Sharjah, UAE',
+      issuer_website: 'www.asmcontracting.ae',
+    },
+    employees: [{
+      id: uid(),
+      noc_id: id,
+      employee_id: null, // snapshot-only row, exactly like the reference letter
+      serial_number: 50,
+      employee_name: 'MALIKI AMOUSSOU HILTI',
+      trade: 'HILTI',
+      company: 'AL DARAA AL ARABI PLASTER & TILES CONT',
+      nationality: 'TOGO',
+      passport_number: 'EB952227',
+      company_override: 'AL DARAA AL ARABI PLASTER & TILES CONT',
+    }],
+    created_by_name: createdBy,
+    finalised_at: finalisedAt,
+    created_at: finalisedAt,
+    updated_at: finalisedAt,
+  };
 }
 
 /** One row of a company's legal / documentation sheet (mirrors the
@@ -881,11 +959,13 @@ function seedDB(): DemoDB {
   db.sites = [npc, redCoast, marina, depot, oasis];
 
   // manpower companies (own table — feeds the Add Employee company dropdown;
-  // each company also owns one Legal / Documentation "sheet")
+  // each company also owns one Legal / Documentation "sheet"). ASM Contracting
+  // LLC leads: it issues the reference-letter NOC with the built-in letterhead.
+  const asm: Company = { id: uid(), name: 'ASM Contracting LLC', created_at: nowISO() };
   const arabianShield: Company = { id: uid(), name: 'Arabian Shield Manpower', created_at: nowISO() };
   const gulfContracting: Company = { id: uid(), name: 'Gulf Contracting LLC', created_at: nowISO() };
   const emiratesFacilities: Company = { id: uid(), name: 'Emirates Facilities Services', created_at: nowISO() };
-  db.companies = [arabianShield, gulfContracting, emiratesFacilities];
+  db.companies = [asm, arabianShield, gulfContracting, emiratesFacilities];
 
   // payroll card types (own table — feeds the Document Details card type
   // dropdown + the Payroll / Employees payment-method filters)
@@ -1558,9 +1638,12 @@ function seedDB(): DemoDB {
     layout_config: { ...t.layout_config },
     created_by_name: t.created_by_name, created_at: t.created_at,
   }));
-  // branding assets — every company gets the default trio; Arabian Shield a
-  // second letterhead so "multiple letterheads per company" is demoable
+  // branding assets — ASM Contracting LLC gets seal + signature only (its
+  // soft copy uses the BUILT-IN letterhead); every other company gets the
+  // default trio; Arabian Shield a second letterhead so "multiple letterheads
+  // per company" is demoable
   db.nocAssets = [
+    ...defaultNocAssetsForCompany(asm, { withoutLetterhead: true }),
     ...defaultNocAssetsForCompany(arabianShield),
     ...defaultNocAssetsForCompany(gulfContracting),
     ...defaultNocAssetsForCompany(emiratesFacilities),
@@ -1659,8 +1742,21 @@ function seedDB(): DemoDB {
     [rahim, sandeep],
     shieldLetterhead, shieldSeal, shieldSignature,
   );
-  db.nocRecords = [noc1, noc2, noc3];
-  db.nocDocuments = ([noc1, noc2] as const).flatMap((n): NocDocumentMeta[] => [
+  // the reference-letter showcase — ASM Contracting LLC issues the cloned
+  // NOC (LEADERS-FORT / SIDRA / MALIKI AMOUSSOU HILTI) with the built-in
+  // letterhead: no letterhead asset, the vector design carries the soft copy
+  const asmSeal = db.nocAssets.find((a) => a.company_id === asm.id && a.asset_type === 'seal' && a.is_default)!;
+  const asmSignature = db.nocAssets.find((a) => a.company_id === asm.id && a.asset_type === 'signature' && a.is_default)!;
+  const asmNoc = buildAsmDemoNoc(
+    asm, standardT,
+    db.nocTemplateVersions.find((v) => v.template_id === standardT.id)?.id ?? null,
+    superP.name,
+    `NOC-${year}-0003`, dOffIcp(-2),
+    new Date(Date.now() - 2 * 86400000).toISOString(),
+    { sealAssetId: asmSeal?.id ?? null, signatureAssetId: asmSignature?.id ?? null },
+  );
+  db.nocRecords = [asmNoc, noc1, noc2, noc3];
+  db.nocDocuments = ([asmNoc, noc1, noc2] as const).flatMap((n): NocDocumentMeta[] => [
     {
       id: uid(), noc_id: n.id, document_type: 'with_letterhead',
       file_name: `${n.noc_reference}-with-letterhead.pdf`,
@@ -1785,19 +1881,68 @@ function loadDB(): DemoDB {
         if (!parsed.nocTemplates) parsed.nocTemplates = defaultNocTemplates();
         if (!parsed.nocTemplateVersions) parsed.nocTemplateVersions = [];
         if (!parsed.nocAssets) parsed.nocAssets = [];
+        // NOC reference-letter restyle (also shipped without a version bump) —
+        // refresh master templates still carrying the pre-restyle default
+        // declaration / closing / layout. Issued NOC snapshots stay frozen.
+        parsed.nocTemplates?.forEach((t) => {
+          if (t.body_content === LEGACY_NOC_DEFAULT_BODY) {
+            t.body_content = NOC_DEFAULT_BODY;
+            t.closing_content = NOC_DEFAULT_CLOSING;
+            t.layout_config = { ...DEFAULT_NOC_LAYOUT };
+            t.updated_at = nowISO();
+          }
+        });
+        // ASM Contracting LLC — the built-in-letterhead showcase — heals in
+        // with its seal + signature and the reference-letter NOC (LEADERS-
+        // FORT / SIDRA). It deliberately stores NO letterhead artwork.
+        const asmName = 'ASM Contracting LLC';
+        let asmHeal = parsed.companies?.find((c) => c.name === asmName);
+        if (!asmHeal) {
+          asmHeal = { id: uid(), name: asmName, created_at: nowISO() };
+          parsed.companies = [asmHeal, ...(parsed.companies ?? [])];
+        }
+        if (!parsed.nocAssets.some((a) => a.company_id === asmHeal.id)) {
+          parsed.nocAssets.push(...defaultNocAssetsForCompany(asmHeal, { withoutLetterhead: true }));
+        }
         // every company missing its branding trio gets the defaults (older
-        // databases keep whatever assets they already stored)
+        // databases keep whatever assets they already stored) — ASM keeps its
+        // built-in letterhead instead
         parsed.companies?.forEach((c) => {
           const has = (type: string) => parsed.nocAssets!.some((a) => a.company_id === c.id && a.asset_type === type);
           const add: NocCompanyAsset[] = [];
           const defaults = defaultNocAssetsForCompany(c);
-          if (!has('letterhead')) add.push(...defaults.filter((a) => a.asset_type === 'letterhead'));
+          if (c.name !== asmName && !has('letterhead')) add.push(...defaults.filter((a) => a.asset_type === 'letterhead'));
           if (!has('seal')) add.push(...defaults.filter((a) => a.asset_type === 'seal'));
           if (!has('signature')) add.push(...defaults.filter((a) => a.asset_type === 'signature'));
           parsed.nocAssets!.push(...add);
         });
         if (!parsed.nocRecords) parsed.nocRecords = [];
         if (!parsed.nocDocuments) parsed.nocDocuments = [];
+        if (!parsed.nocRecords.some((r) => r.issuing_company_name === asmName)) {
+          const tplHeal = parsed.nocTemplates.find((t) => t.body_content === NOC_DEFAULT_BODY) ?? parsed.nocTemplates[0] ?? null;
+          const verId = tplHeal ? parsed.nocTemplateVersions.find((v) => v.template_id === tplHeal.id)?.id ?? null : null;
+          const healYear = new Date().getFullYear();
+          const ref = nextNocReference(parsed.nocRecords.map((r) => r.noc_reference ?? ''), healYear);
+          const twoDaysAgo = new Date(Date.now() - 2 * 86400000);
+          const healDate = `${twoDaysAgo.getFullYear()}-${String(twoDaysAgo.getMonth() + 1).padStart(2, '0')}-${String(twoDaysAgo.getDate()).padStart(2, '0')}`;
+          const healFinalised = twoDaysAgo.toISOString();
+          const asmRec = buildAsmDemoNoc(
+            asmHeal, tplHeal, verId, 'Super Admin', ref, healDate, healFinalised,
+            {
+              sealAssetId: parsed.nocAssets.find((a) => a.company_id === asmHeal.id && a.asset_type === 'seal' && a.is_active)?.id ?? null,
+              signatureAssetId: parsed.nocAssets.find((a) => a.company_id === asmHeal.id && a.asset_type === 'signature' && a.is_active)?.id ?? null,
+            },
+          );
+          parsed.nocRecords.unshift(asmRec);
+          (['with_letterhead', 'without_letterhead'] as const).forEach((document_type) => {
+            parsed.nocDocuments.push({
+              id: uid(), noc_id: asmRec.id, document_type,
+              file_name: `${ref}-${document_type === 'with_letterhead' ? 'with' : 'without'}-letterhead.pdf`,
+              file_size: 184320, storage_path: `demo://generated/${asmRec.id}/${document_type}.pdf`,
+              created_at: healFinalised,
+            });
+          });
+        }
         // heal the calculated date in case an older demo row lost it, and
         // migrate rows saved before ICP fee / fines existed: backfill the new
         // columns, strip status wording the nationality parser used to keep

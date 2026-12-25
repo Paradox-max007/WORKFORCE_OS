@@ -776,11 +776,25 @@ export interface NocLayoutConfig {
   letterhead_reserve_mm: number;
   /** vertical space kept free at the bottom for the letterhead's footer band */
   footer_reserve_mm: number;
+  /** message centred in the footer bar of every soft-copy page (empty → bar
+   *  still prints, without text). Frozen per NOC so issued documents never
+   *  change when the template is edited. */
+  footer_tagline?: string | null;
+  /** issuer address line printed on the built-in letterhead's left zone
+   *  (e.g. "P.O. Box 97480, Sharjah, UAE") — null hides the line */
+  issuer_address?: string | null;
+  /** issuer website printed on the built-in letterhead's right zone
+   *  (e.g. "www.asmcontracting.ae") — null hides the line */
+  issuer_website?: string | null;
 }
 
+/** The reference letterhead's footer message (visible on every soft-copy page). */
+export const NOC_FOOTER_TAGLINE = 'Combination of Skills, Strength, Life & Ethics';
+
 export const DEFAULT_NOC_LAYOUT: NocLayoutConfig = {
-  letterhead_reserve_mm: 42,
-  footer_reserve_mm: 20,
+  letterhead_reserve_mm: 36,
+  footer_reserve_mm: 14,
+  footer_tagline: NOC_FOOTER_TAGLINE,
 };
 
 /** Master NOC template (PRD §6). The body / closing / subject hold the

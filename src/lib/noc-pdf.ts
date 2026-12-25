@@ -2,22 +2,33 @@
 // PULSE Workforce OS — NOC PDF engine (jsPDF, PRD §8 & §16)
 // ----------------------------------------------------------------------------
 // ONE shared rendering engine with TWO output configurations:
-//   with_letterhead    → the selected letterhead artwork is drawn as the page
-//                        background first (soft copy, for digital sharing);
-//   without_letterhead → the SAME layout with the letterhead band left blank
-//                        (hard copy, printed on pre-printed paper).
+//   with_letterhead    → soft copy: the company's uploaded letterhead artwork
+//                        is drawn as the page background, or — when none is
+//                        stored — the BUILT-IN vector letterhead cloned from
+//                        the reference NOC letter (lib/noc-letterhead.ts,
+//                        branded with the issuing company e.g. ASM Contracting
+//                        LLC) plus the footer tagline bar on every page;
+//   without_letterhead → hard copy: the SAME layout with the letterhead band
+//                        left blank (printed on pre-printed paper).
 // Both modes share page dimensions, margins, header / footer reservations,
-// table positioning and font settings — ONLY the background image differs, so
-// the recipient block, subject, employee table and signature never shift.
+// table positioning and font settings — ONLY the background differs, so the
+// recipient block, subject, employee table and signature never shift.
 //
 // Layout is drawn directly with jsPDF primitives (no HTML screenshots): the
-// employee table wraps long names into taller rows, breaks across pages and
-// repeats its header on every continuation page (PRD §8.3).
+// declaration renders JUSTIFIED with the issuing company name in bold, the
+// employee table matches the reference letter (Sn.No Continues | Name |
+// Trade | Company | Nationality | Passport — black grid, centred cells),
+// wraps long names into taller rows, breaks across pages and repeats its
+// header on every continuation page (PRD §8.3).
 // ============================================================================
 
 import jsPDF from 'jspdf';
 import type { NocEmployeeRow, NocOutputMode, NocRecord } from '@/lib/types';
-import { formatNocDate, nocPdfFileName, nocPlaceholderContext, renderNocText } from '@/lib/noc';
+import { NOC_FOOTER_TAGLINE } from '@/lib/types';
+import { formatNocDate, nocPdfFileName, nocPlaceholderContext, renderNocText, splitBoldSegments } from '@/lib/noc';
+import {
+  drawBuiltInFooterBar, drawBuiltInLetterhead, LH_BAND_H, nocLetterheadBrand,
+} from '@/lib/noc-letterhead';
 
 // ---------------------------------------------------------------------------
 // Image loading — remote URLs (prod signed URLs) are rasterised through a
@@ -80,19 +91,20 @@ const PAGE_H = 297;
 const MARGIN = 16;
 const CONTENT_W = PAGE_W - MARGIN * 2; // 178
 
-const INK: [number, number, number] = [24, 24, 29];
-const MUTED: [number, number, number] = [96, 96, 106];
-const LINE: [number, number, number] = [180, 180, 188];
-const HEAD_BG: [number, number, number] = [238, 240, 244];
+const INK: [number, number, number] = [17, 17, 17];
+const LINK_BLUE: [number, number, number] = [0, 0, 255];
+const GRID: [number, number, number] = [0, 0, 0];
 
-/** Employee table columns — widths add up to CONTENT_W (PRD §2.2). */
-const TABLE_COLS: { key: keyof NocEmployeeRow | 'no'; label: string; w: number }[] = [
-  { key: 'no', label: 'Sl.No', w: 14 },
-  { key: 'employee_name', label: 'Name of Employee', w: 52 },
-  { key: 'trade', label: 'Trade', w: 26 },
-  { key: 'company', label: 'Company', w: 34 },
-  { key: 'nationality', label: 'Nationality', w: 24 },
-  { key: 'passport_number', label: 'Passport', w: 28 },
+/** Employee table — the reference letter's columns and proportions
+ *  (widths add up to CONTENT_W). The first column header is two lines:
+ *  "Sn.No" over "Continues". */
+const TABLE_COLS: { key: keyof NocEmployeeRow | 'no'; label: string; sub?: string; w: number }[] = [
+  { key: 'no', label: 'Sn.No', sub: 'Continues', w: 19 },
+  { key: 'employee_name', label: 'Name', w: 35.6 },
+  { key: 'trade', label: 'Trade', w: 18 },
+  { key: 'company', label: 'Company', w: 55.8 },
+  { key: 'nationality', label: 'Nationality', w: 26 },
+  { key: 'passport_number', label: 'Passport', w: 23.6 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -100,7 +112,8 @@ const TABLE_COLS: { key: keyof NocEmployeeRow | 'no'; label: string; w: number }
 // ---------------------------------------------------------------------------
 
 export interface NocPdfAssets {
-  /** full-page letterhead artwork (data URL) — drawn only in with_letterhead */
+  /** full-page letterhead artwork (data URL) — drawn only in with_letterhead;
+   *  when null the BUILT-IN vector letterhead is drawn instead (soft copy) */
   letterhead?: string | null;
   seal?: string | null;
   signature?: string | null;
@@ -120,13 +133,30 @@ export async function generateNocPdf(
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
 
   // ---- page furniture -------------------------------------------------------
-  // The letterhead background must be the FIRST draw call of every page so
-  // the content stays on top (jsPDF stacks in call order). Page 1 is drawn
-  // here; continuation pages draw it right after addPage().
-  if (letterhead) drawPageBackground(doc, letterhead);
+  // Soft copy: uploaded artwork wins; otherwise the built-in vector letterhead
+  // (lib/noc-letterhead.ts) + the footer tagline bar carry the branding and
+  // repeat on EVERY page. Hard copy: everything stays blank for pre-printed
+  // paper. jsPDF stacks draw calls, so furniture is drawn FIRST on each page.
+  const useBuiltIn = mode === 'with_letterhead' && !letterhead;
+  const brand = nocLetterheadBrand(noc);
+  const tagline = noc.layout_config?.footer_tagline ?? NOC_FOOTER_TAGLINE;
+
+  const drawFurniture = () => {
+    if (letterhead) {
+      drawPageBackground(doc, letterhead);
+    } else if (useBuiltIn) {
+      drawBuiltInLetterhead(doc, brand);
+      drawBuiltInFooterBar(doc, tagline);
+    }
+  };
+  drawFurniture();
 
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
-  const topY = Math.max(30, layout.letterhead_reserve_mm);
+  // soft copy: never let content climb into the built-in band
+  const topY = Math.max(
+    mode === 'with_letterhead' ? LH_BAND_H + 3 : 30,
+    layout.letterhead_reserve_mm,
+  );
   const bottomY = PAGE_H - Math.max(14, layout.footer_reserve_mm);
   let y = topY;
 
@@ -134,7 +164,7 @@ export async function generateNocPdf(
 
   const newPage = () => {
     doc.addPage();
-    if (letterhead) drawPageBackground(doc, letterhead); // continuation pages carry it too
+    drawFurniture(); // continuation pages carry the same styling
     y = topY;
   };
 
@@ -142,80 +172,149 @@ export async function generateNocPdf(
     if (y + needed > bottomY) newPage();
   };
 
-  // ---- recipient block (left) + date (right) --------------------------------
+  // ---- reference line ("Noc: NOC-YYYY-NNNN", right) --------------------------
 
-  const toLines = [
-    'To,',
-    `M/s. ${noc.recipient_company || '—'}`,
-    noc.recipient_po_box ? `P.O. Box: ${noc.recipient_po_box}` : null,
-    noc.recipient_location || null,
-  ].filter((l): l is string => !!l);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(...INK);
-  doc.text(`Date: ${formatNocDate(noc.noc_date)}`, PAGE_W - MARGIN, y, { align: 'right' });
   doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+  doc.setTextColor(...INK);
+  doc.text(`Noc: ${noc.noc_reference ?? 'DRAFT'}`, PAGE_W - MARGIN, y, { align: 'right' });
+  y += 5.4;
 
-  toLines.forEach((line, i) => {
-    if (i === 1) doc.setFont('helvetica', 'bold');
-    doc.text(line, MARGIN, y);
-    if (i === 1) doc.setFont('helvetica', 'normal');
-    y += 5.6;
-  });
-  y += 4;
+  // ---- recipient block (left, bold) + date (right) ---------------------------
 
-  // ---- subject + project -----------------------------------------------------
+  doc.text(`Date: ${formatNocDate(noc.noc_date)}`, PAGE_W - MARGIN, y, { align: 'right' });
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12.5);
-  doc.setTextColor(...INK);
-  doc.text(`Subject: ${renderNocText(noc.subject || 'NO OBJECTION CERTIFICATE', ctx)}`, MARGIN, y);
-  y += 7;
-  doc.setFontSize(10.5);
-  doc.text(`Project: ${noc.project_name || '—'}`, MARGIN, y);
-  y += 9;
+  doc.text('To:', MARGIN, y);
+  y += 5.2;
+  doc.text(`M/s ${noc.recipient_company || '—'}`, MARGIN, y);
+  y += 5.2;
+  if (noc.recipient_po_box) {
+    doc.text(`PO Box ${noc.recipient_po_box}`, MARGIN, y);
+    y += 5.2;
+  }
+  if (noc.recipient_location) {
+    doc.text(noc.recipient_location, MARGIN, y);
+    y += 5.2;
+  }
+  y += 3.6;
 
-  // ---- declaration paragraph -------------------------------------------------
+  // ---- subject + project (bold, value indented like the reference letter) ---
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.setTextColor(...INK);
+  doc.text('Subject:', MARGIN, y);
+  doc.text(renderNocText(noc.subject || 'NO OBJECTION CERTIFICATE', ctx), MARGIN + 23.8, y);
+  y += 5.6;
+  doc.setFontSize(10.5);
+  doc.text('Project:', MARGIN, y);
+  doc.text(noc.project_name || '—', MARGIN + 23.8, y);
+  y += 8.5;
+
+  // ---- declaration paragraph (justified, issuer name in bold) ----------------
 
   const body = renderNocText(noc.body_content || '', ctx);
   if (body.trim()) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10.5);
-    const lines = doc.splitTextToSize(body, CONTENT_W);
-    lines.forEach((line: string) => {
-      ensureSpace(6);
-      doc.text(line, MARGIN, y);
-      y += 5.4;
+    const segments = splitBoldSegments(body, noc.issuing_company_name);
+    // tokenise into words carrying their weight, then pack + draw lines
+    const words: { text: string; bold: boolean }[] = [];
+    segments.forEach((seg) => {
+      seg.text.split(/\s+/).forEach((w) => {
+        if (w) words.push({ text: w, bold: seg.bold });
+      });
+    });
+    const wordWidth = (w: { text: string; bold: boolean }) => {
+      doc.setFont('helvetica', w.bold ? 'bold' : 'normal');
+      doc.setFontSize(10.5);
+      return doc.getTextWidth(w.text);
+    };
+    const spaceWidth = () => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10.5);
+      return doc.getTextWidth(' ');
+    };
+    // pack words into lines of CONTENT_W
+    const lines: { text: string; bold: boolean }[][] = [];
+    let line: { text: string; bold: boolean }[] = [];
+    let lineW = 0;
+    words.forEach((w) => {
+      const ww = wordWidth(w);
+      const sw = line.length ? spaceWidth() : 0;
+      if (lineW + sw + ww > CONTENT_W && line.length) {
+        lines.push(line);
+        line = [w];
+        lineW = ww;
+      } else {
+        line.push(w);
+        lineW += sw + ww;
+      }
+    });
+    if (line.length) lines.push(line);
+
+    const lineH = 4.9;
+    lines.forEach((ln) => {
+      ensureSpace(lineH);
+      const isLast = ln === lines[lines.length - 1];
+      // width of the words alone (no spaces) — justification distributes the
+      // REMAINING width across the inter-word gaps, so every line but the
+      // last reaches exactly CONTENT_W with real spaces between the words
+      const wordsOnly = ln.reduce((sum, w) => sum + wordWidth(w), 0);
+      const gap = !isLast && ln.length > 1 && wordsOnly < CONTENT_W
+        ? (CONTENT_W - wordsOnly) / (ln.length - 1)
+        : spaceWidth();
+      let cx = MARGIN;
+      doc.setTextColor(...INK);
+      doc.setFontSize(10.5);
+      ln.forEach((w) => {
+        doc.setFont('helvetica', w.bold ? 'bold' : 'normal');
+        doc.text(w.text, cx, y);
+        cx += wordWidth(w) + gap;
+      });
+      y += lineH;
     });
     y += 5;
   }
 
-  // ---- employee table (dynamic heights, page breaks, repeated header) --------
+  // ---- employee table (reference styling, page breaks, repeated header) ------
 
-  const cellPad = 1.8;
-  const rowLineH = 4.6;
+  const cellPadX = 1.4;
+  const cellPadY = 1.5;
+  const rowLineH = 3.9;
+  const headerH = 9;
+  const cellFontPt = 8.5;
+  const headerFontPt = 9;
+
+  const drawGridRow = (rowY: number, rowH: number) => {
+    doc.setDrawColor(...GRID);
+    doc.setLineWidth(0.25);
+    doc.rect(MARGIN, rowY, CONTENT_W, rowH, 'S');
+    let x = MARGIN;
+    TABLE_COLS.slice(0, -1).forEach((col) => {
+      x += col.w;
+      doc.line(x, rowY, x, rowY + rowH);
+    });
+  };
 
   const drawTableHeader = () => {
-    const headH = 8;
-    doc.setFillColor(...HEAD_BG);
-    doc.setDrawColor(...LINE);
-    doc.setLineWidth(0.3);
-    doc.rect(MARGIN, y, CONTENT_W, headH, 'FD');
+    drawGridRow(y, headerH);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
+    doc.setFontSize(headerFontPt);
     doc.setTextColor(...INK);
     let x = MARGIN;
     TABLE_COLS.forEach((col) => {
-      doc.text(col.label, x + cellPad, y + headH / 2 + 1, { maxWidth: col.w - cellPad * 2 });
+      const cx = x + col.w / 2;
+      if (col.sub) {
+        doc.text(col.label, cx, y + headerH / 2 - 0.9, { align: 'center' });
+        doc.setFontSize(7.6);
+        doc.text(col.sub, cx, y + headerH / 2 + 1.9, { align: 'center' });
+        doc.setFontSize(headerFontPt);
+      } else {
+        doc.text(col.label, cx, y + headerH / 2 + 1, { align: 'center' });
+      }
       x += col.w;
     });
-    x = MARGIN;
-    TABLE_COLS.slice(0, -1).forEach((col) => {
-      x += col.w;
-      doc.line(x, y, x, y + headH);
-    });
-    y += headH;
+    y += headerH;
   };
 
   if (noc.employees.length > 0) {
@@ -228,99 +327,91 @@ export async function generateNocPdf(
           ? [String(emp.serial_number)]
           : (doc.splitTextToSize(
               (col.key === 'company' ? emp.company : (emp[col.key] as string | null)) || '—',
-              col.w - cellPad * 2,
+              col.w - cellPadX * 2,
             ) as string[]),
       );
       const maxLines = Math.max(...cells.map((c) => c.length), 1);
-      const rowH = maxLines * rowLineH + cellPad * 2;
+      const rowH = Math.max(8, maxLines * rowLineH + cellPadY * 2);
 
       if (y + rowH > bottomY) {
         newPage();
         drawTableHeader(); // repeated header on the continuation page
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
       }
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
 
-      // row background + border
-      doc.setDrawColor(...LINE);
-      doc.setLineWidth(0.3);
-      doc.setFillColor(255, 255, 255);
-      doc.rect(MARGIN, y, CONTENT_W, rowH, 'FD');
+      drawGridRow(y, rowH);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(cellFontPt);
+      doc.setTextColor(...INK);
 
       let x = MARGIN;
       cells.forEach((cell, i) => {
-        const col = TABLE_COLS[i];
+        const cx = x + TABLE_COLS[i].w / 2;
+        const blockH = cell.length * 3.5;
         cell.forEach((line, li) => {
-          doc.text(line, x + cellPad, y + cellPad + rowLineH * (li + 0.75));
+          doc.text(line, cx, y + (rowH - blockH) / 2 + 3 + li * 3.5, { align: 'center' });
         });
-        x += col.w;
-      });
-      x = MARGIN;
-      TABLE_COLS.slice(0, -1).forEach((col) => {
-        x += col.w;
-        doc.line(x, y, x, y + rowH);
+        x += TABLE_COLS[i].w;
       });
       y += rowH;
     });
-    y += 10;
+    y += 6;
   }
 
-  // ---- closing + signature / seal block --------------------------------------
-  // (never overlaps the table — the block moves to a new page when short)
+  // ---- closing block (bottom-anchored, like the reference letter) ------------
+  // Thanks & Regard / company / signatory / phone / email (blue, underlined)
+  // stacked on the left; the seal + signature images stamp the right side.
 
   const signatoryName = noc.signature_name || null;
-  const closing = renderNocText(noc.closing_content || 'Thanks & Regards', ctx);
-  const blockH = 52;
-  ensureSpace(blockH);
-  const blockTop = y;
+  const closing = renderNocText(noc.closing_content || 'Thanks & Regard', ctx);
+  const lineGap = 5.2;
+  const lines = [
+    closing,
+    noc.issuing_company_name || ctx.issuing_company,
+    signatoryName,
+    noc.signature_phone,
+    noc.signature_email,
+  ].filter((l): l is string => !!l && l.trim() !== '');
+  const blockH = lines.length * lineGap + 4;
+  ensureSpace(blockH + 6);
+  // anchor near the bottom of the content area with breathing room above
+  // the footer bar (the reference letter leaves a comfortable gap there)
+  const blockTop = Math.max(y + 2, bottomY - blockH - 8);
+  let sy = blockTop + 4.2;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(...INK);
-  doc.text(closing, MARGIN, y);
-  y += 6;
-  doc.text(noc.issuing_company_name || ctx.issuing_company, MARGIN, y);
-  y += 6;
+  lines.forEach((line, i) => {
+    if (noc.signature_email && line === noc.signature_email && i === lines.length - 1) {
+      // email — blue + underlined (the reference letter's link style)
+      doc.setTextColor(...LINK_BLUE);
+      const w = doc.getTextWidth(line);
+      doc.text(line, MARGIN, sy);
+      doc.setDrawColor(...LINK_BLUE);
+      doc.setLineWidth(0.25);
+      doc.line(MARGIN, sy + 1.1, MARGIN + w, sy + 1.1);
+      doc.setTextColor(...INK);
+    } else {
+      doc.setTextColor(...INK);
+      doc.text(line, MARGIN, sy);
+    }
+    sy += lineGap;
+  });
 
-  // signature column (right) — image then the signatory lines
-  const sigX = PAGE_W - MARGIN - 56;
+  // seal (round company stamp) + signature sweeping over it, right side —
+  // mirroring the reference letter's stamped block
+  const sealW = 34;
+  const sealX = PAGE_W - MARGIN - sealW;
+  if (seal) {
+    const ratio = seal.h / seal.w;
+    const h = Math.min(36, sealW * ratio);
+    doc.addImage(seal.url, 'PNG', sealX, Math.max(blockTop - 3, topY), sealW, h);
+  }
   if (signature) {
     const ratio = signature.h / signature.w;
     const w = 46;
     const h = Math.min(20, w * ratio);
-    doc.addImage(signature.url, 'PNG', sigX, y, w, h);
-    y += h + 2;
-  } else {
-    doc.setDrawColor(...INK);
-    doc.setLineWidth(0.3);
-    doc.line(sigX + 6, y + 10, sigX + 50, y + 10);
-    y += 12;
-  }
-  if (signatoryName) {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text(signatoryName, PAGE_W - MARGIN, y, { align: 'right' });
-    y += 4.6;
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...MUTED);
-    doc.setFontSize(8.5);
-    if (noc.signature_phone) {
-      doc.text(noc.signature_phone, PAGE_W - MARGIN, y, { align: 'right' });
-      y += 4.2;
-    }
-    if (noc.signature_email) {
-      doc.text(noc.signature_email, PAGE_W - MARGIN, y, { align: 'right' });
-    }
-  }
-
-  // seal — stamped left of the signature block, never above the table
-  if (seal) {
-    const ratio = seal.h / seal.w;
-    const w = 32;
-    const h = Math.min(32, w * ratio);
-    doc.addImage(seal.url, 'PNG', MARGIN + 4, Math.min(Math.max(blockTop, y - 20), bottomY - h), w, h);
+    doc.addImage(signature.url, 'PNG', sealX - 12, blockTop + 4, w, h);
   }
 
   return doc;

@@ -38,6 +38,7 @@ import {
 import type {
   Company, NocCompanyAsset, NocEmployeeSearchRow, NocOutputMode, NocRecord, NocRecordInput, NocTemplate,
 } from '@/lib/types';
+import { DEFAULT_NOC_LAYOUT } from '@/lib/types';
 import { useAppStore } from '@/store/app-store';
 import { useRealtimeVersion } from '@/store/realtime';
 import { cn } from '@/lib/utils';
@@ -86,7 +87,7 @@ export function NocCreatePage() {
   const [nocDate, setNocDate] = useState(nocTodayYMD());
   const [subject, setSubject] = useState('NO OBJECTION CERTIFICATE');
   const [body, setBody] = useState('');
-  const [closing, setClosing] = useState('Thanks & Regards');
+  const [closing, setClosing] = useState('Thanks & Regard');
   const [letterheadId, setLetterheadId] = useState('none');
   const [sealId, setSealId] = useState('none');
   const [signatureId, setSignatureId] = useState('none');
@@ -144,7 +145,7 @@ export function NocCreatePage() {
       setNocDate(nocTodayYMD());
       setSubject('NO OBJECTION CERTIFICATE');
       setBody('');
-      setClosing('Thanks & Regards');
+      setClosing('Thanks & Regard');
       setLetterheadId('none');
       setSealId('none');
       setSignatureId('none');
@@ -171,7 +172,7 @@ export function NocCreatePage() {
         setNocDate(rec.noc_date || nocTodayYMD());
         setSubject(rec.subject || 'NO OBJECTION CERTIFICATE');
         setBody(rec.body_content);
-        setClosing(rec.closing_content || 'Thanks & Regards');
+        setClosing(rec.closing_content || 'Thanks & Regard');
         setLetterheadId(rec.letterhead_asset_id ?? 'none');
         setSealId(rec.seal_asset_id ?? 'none');
         setSignatureId(rec.signature_asset_id ?? 'none');
@@ -253,7 +254,7 @@ export function NocCreatePage() {
     if (tpl) {
       setSubject(tpl.subject);
       setBody(tpl.body_content);
-      setClosing(tpl.closing_content || 'Thanks & Regards');
+      setClosing(tpl.closing_content || 'Thanks & Regard');
     }
   }, [templates]);
 
@@ -304,7 +305,7 @@ export function NocCreatePage() {
     signature_name: signatoryName || null,
     signature_phone: signatoryPhone || null,
     signature_email: signatoryEmail || null,
-    layout_config: templates.find((t) => t.id === templateId)?.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 },
+    layout_config: templates.find((t) => t.id === templateId)?.layout_config ?? { ...DEFAULT_NOC_LAYOUT },
     employees: selected.map((s, i) => ({
       id: `${s.employee_id}-${i}`,
       noc_id: 'preview',
@@ -564,7 +565,7 @@ export function NocCreatePage() {
 
           {/* step 5 — branding + signatory */}
           <Section icon={<Layers size={15} aria-hidden />} title="5 · Branding & signatory"
-            sub="Pick the letterhead, seal and signature for this NOC; the signatory prints under the signature.">
+            sub="Letterhead, seal and signature for this NOC — with no uploaded letterhead the soft copy carries the built-in one.">
             <div className="grid gap-3 sm:grid-cols-3">
               {([
                 ['Letterhead', letterheadId, setLetterheadId, 'letterhead'],
@@ -572,10 +573,11 @@ export function NocCreatePage() {
                 ['Signature', signatureId, setSignatureId, 'signature'],
               ] as const).map(([label, value, setter, type]) => {
                 const list = assetsOf(type);
+                const isLetterhead = type === 'letterhead';
                 return (
                   <div key={type} className="space-y-1.5">
                     <Label>{label}</Label>
-                    {list.length === 0 ? (
+                    {list.length === 0 && !isLetterhead ? (
                       <p className="rounded-md border border-dashed px-2.5 py-2 text-[11px] leading-tight text-muted-foreground">
                         No {label.toLowerCase()} stored for this company — add one under Company Branding & Assets.
                       </p>
@@ -583,7 +585,8 @@ export function NocCreatePage() {
                       <Select value={value} onValueChange={setter as (v: string) => void}>
                         <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="none">None</SelectItem>
+                          {isLetterhead && <SelectItem value="none">Built-in letterhead (soft copy)</SelectItem>}
+                          {!isLetterhead && <SelectItem value="none">None</SelectItem>}
                           {list.map((a) => (
                             <SelectItem key={a.id} value={a.id}>
                               {a.asset_name}{a.is_default ? ' · default' : ''}

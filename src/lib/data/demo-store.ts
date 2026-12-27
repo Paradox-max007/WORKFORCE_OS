@@ -515,6 +515,10 @@ export function buildAsmDemoNoc(
     recipient_po_box: '122505',
     recipient_location: 'Dubai, UAE',
     project_name: 'SIDRA',
+    branch_id: null, // pre-feature seed record — branchless, like an old import
+    branch_name: null,
+    created_site_id: null,
+    created_site_name: null,
     noc_date: nocDate,
     subject: template?.subject ?? 'NO OBJECTION CERTIFICATE',
     body_content: template?.body_content ?? NOC_DEFAULT_BODY,
@@ -1702,6 +1706,7 @@ function seedDB(): DemoDB {
       template_name: template.name, template_version: template.version,
       recipient_company: recipient, recipient_po_box: poBox, recipient_location: location,
       project_name: project, noc_date: nocDate,
+      branch_id: null, branch_name: null, created_site_id: null, created_site_name: null,
       subject: template.subject,
       body_content: template.body_content,
       closing_content: template.closing_content,
@@ -1918,6 +1923,14 @@ function loadDB(): DemoDB {
         });
         if (!parsed.nocRecords) parsed.nocRecords = [];
         if (!parsed.nocDocuments) parsed.nocDocuments = [];
+        // NOC branch / auto-registered-site columns (20261227): backfill older
+        // persisted records so the shapes stay identical to a fresh seed
+        parsed.nocRecords.forEach((r) => {
+          if (r.branch_id === undefined) r.branch_id = null;
+          if (r.branch_name === undefined) r.branch_name = null;
+          if (r.created_site_id === undefined) r.created_site_id = null;
+          if (r.created_site_name === undefined) r.created_site_name = null;
+        });
         if (!parsed.nocRecords.some((r) => r.issuing_company_name === asmName)) {
           const tplHeal = parsed.nocTemplates.find((t) => t.body_content === NOC_DEFAULT_BODY) ?? parsed.nocTemplates[0] ?? null;
           const verId = tplHeal ? parsed.nocTemplateVersions.find((v) => v.template_id === tplHeal.id)?.id ?? null : null;

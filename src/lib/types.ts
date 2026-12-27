@@ -923,6 +923,14 @@ export interface NocRecord {
   recipient_po_box: string | null;
   recipient_location: string | null;
   project_name: string;
+  /** the branch this NOC is prepared for — the project auto-registers as a
+   *  site under this branch at finalisation when it isn't a known site yet */
+  branch_id: string | null;
+  branch_name: string | null;
+  /** site auto-created by THIS NOC at finalisation (null = the project was
+   *  already a known site, or the NOC is still a draft) */
+  created_site_id: string | null;
+  created_site_name: string | null;
   /** NOC date (YYYY-MM-DD) — defaults to today, editable */
   noc_date: string;
   subject: string;
@@ -954,6 +962,9 @@ export interface NocRecordInput {
   recipient_po_box?: string | null;
   recipient_location?: string | null;
   project_name: string;
+  /** the branch this NOC is prepared for (required at finalisation — the
+   *  auto-registered site lands under it) */
+  branch_id?: string | null;
   noc_date: string;
   subject: string;
   body_content: string;

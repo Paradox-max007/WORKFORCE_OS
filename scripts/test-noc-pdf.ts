@@ -33,6 +33,10 @@ const base: NocRecord = {
   recipient_po_box: '122505',
   recipient_location: 'Dubai, UAE',
   project_name: 'SIDRA',
+  branch_id: null,
+  branch_name: null,
+  created_site_id: null,
+  created_site_name: null,
   noc_date: '2026-12-23',
   subject: 'NO OBJECTION CERTIFICATE',
   body_content:

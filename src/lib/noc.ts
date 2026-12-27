@@ -172,6 +172,7 @@ export function validateNoc(input: {
   issuing_company_id?: string | null;
   recipient_company?: string | null;
   project_name?: string | null;
+  branch_id?: string | null;
   noc_date?: string | null;
   subject?: string | null;
   body_content?: string | null;
@@ -187,6 +188,8 @@ export function validateNoc(input: {
   need(/^\d{4}-\d{2}-\d{2}$/.test((input.noc_date ?? '').trim()), 'noc_date', 'A valid NOC date is required');
   need((input.employees ?? []).length > 0, 'employees', 'Select at least one employee');
   if (mode === 'finalise') {
+    // the project auto-registers as a site under this branch — it must be known
+    need(!!(input.branch_id ?? '').trim(), 'branch_id', 'Select the branch this NOC is prepared for');
     need(!!(input.subject ?? '').trim(), 'subject', 'Subject is required');
     need(!!(input.body_content ?? '').trim(), 'body_content', 'The declaration paragraph is required');
   }

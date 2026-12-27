@@ -116,6 +116,7 @@ function nocPayload(input: NocRecordInput): Record<string, unknown> {
     recipient_po_box: input.recipient_po_box ?? null,
     recipient_location: input.recipient_location ?? null,
     project_name: input.project_name,
+    branch_id: input.branch_id ?? null,
     noc_date: input.noc_date,
     subject: input.subject,
     body_content: input.body_content,
@@ -1870,9 +1871,10 @@ export const prodApi = {
   },
 
   // ---- NOC — No Objection Certificates (Automated NOC Preparation PRD) ------
-  // All business rules live in the 20261224 noc_* RPCs (permission-gated on
-  // the noc menu, template versioning, snapshot finalisation and the
-  // transactional NOC-YYYY-NNNN numbering). The client only relays payloads.
+  // All business rules live in the 20261224 + 20261227 noc_* RPCs (permission-
+  // gated on the noc menu, template versioning, snapshot finalisation, the
+  // transactional NOC-YYYY-NNNN numbering, and the branch-scoped auto site
+  // registration at finalisation). The client only relays payloads.
 
   async searchNocEmployees(query: string): Promise<NocEmployeeSearchRow[]> {
     const { data, error } = await sb().rpc('search_noc_employees', { p_query: query });

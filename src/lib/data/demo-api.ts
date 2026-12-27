@@ -4009,6 +4009,8 @@ export const demoApi = {
     const me = currentProfile();
     const company = db.companies.find((c) => c.id === input.issuing_company_id);
     if (!company) throw new Error('Issuing company not found');
+    const branch = input.branch_id ? db.branches.find((b) => b.id === input.branch_id) ?? null : null;
+    if (input.branch_id && !branch) throw new Error('Branch not found');
     const template = input.template_id ? db.nocTemplates.find((t) => t.id === input.template_id) ?? null : null;
     const layout = input.layout_config ?? template?.layout_config ?? { ...DEFAULT_NOC_LAYOUT };
     const text = (v: string | null | undefined): string | null => {
@@ -4055,6 +4057,10 @@ export const demoApi = {
       recipient_po_box: null,
       recipient_location: null,
       project_name: '',
+      branch_id: null,
+      branch_name: null,
+      created_site_id: null,
+      created_site_name: null,
       noc_date: '',
       subject: '',
       body_content: '',
@@ -4082,6 +4088,8 @@ export const demoApi = {
     base.recipient_po_box = text(input.recipient_po_box);
     base.recipient_location = text(input.recipient_location);
     base.project_name = (input.project_name ?? '').trim();
+    base.branch_id = branch?.id ?? null;
+    base.branch_name = branch?.name ?? null;
     base.noc_date = input.noc_date;
     base.subject = (input.subject ?? '').trim();
     base.body_content = (input.body_content ?? '').trim();
@@ -4123,7 +4131,9 @@ export const demoApi = {
 
   /** Finalise: validate everything, freeze the snapshots, assign the unique
    *  NOC-YYYY-NNNN reference (transactional in prod) and record the two
-   *  generated-document metadata rows (PRD §10). */
+   *  generated-document metadata rows (PRD §10). When the project is not a
+   *  known site yet, it auto-registers as a NEW site under the NOC's branch
+   *  with the listed employees as its team (team leader set later). */
   async finaliseNoc(id: string, input?: NocRecordInput): Promise<NocRecord> {
     const existing = db.nocRecords.find((r) => r.id === id);
     if (!existing) throw new Error('NOC record not found');
@@ -4136,6 +4146,7 @@ export const demoApi = {
       recipient_po_box: existing.recipient_po_box,
       recipient_location: existing.recipient_location,
       project_name: existing.project_name,
+      branch_id: existing.branch_id ?? null,
       noc_date: existing.noc_date,
       subject: existing.subject,
       body_content: existing.body_content,
@@ -4162,6 +4173,53 @@ export const demoApi = {
     existing.finalised_at = nowISO();
     existing.updated_at = nowISO();
 
+    // auto-register the project as a site — only when it isn't a known site
+    // yet (case-insensitive name match, same rule as createSite). The NOC's
+    // employees become the new site's team; the team leader is set later
+    // from the site details, exactly like a manually created site.
+    const projectName = existing.project_name.trim();
+    const branch = existing.branch_id ? db.branches.find((b) => b.id === existing.branch_id) ?? null : null;
+    const knownSite = projectName
+      ? db.sites.find((s) => s.name.toLowerCase() === projectName.toLowerCase()) ?? null
+      : null;
+    if (projectName && !knownSite) {
+      const site: Site = {
+        id: uid(),
+        name: projectName,
+        client_name: existing.recipient_company || null,
+        project_name: projectName,
+        supervisor: null,
+        branch_id: branch?.id ?? null,
+        is_active: true,
+        created_at: nowISO(),
+      };
+      db.sites.push(site);
+      existing.created_site_id = site.id;
+      existing.created_site_name = site.name;
+      existing.employees.forEach((row) => {
+        if (!row.employee_id) return;
+        const emp = db.employees.find((e) => e.id === row.employee_id);
+        if (!emp || !isRosterEmployee(emp) || emp.current_site_id === site.id) return;
+        db.siteTransfers.push({
+          id: uid(),
+          employee_id: emp.id,
+          from_site_id: emp.current_site_id,
+          to_site_id: site.id,
+          effective_date: toYMD(new Date()),
+          created_at: nowISO(),
+        });
+        emp.current_site_id = site.id;
+        // deployed to the new project → any leadership of a previous site ends
+        // (same rule as updateSite/deleteSite); the NEW site starts leaderless
+        // and the team leader is set later from the site details
+        if (emp.is_team_leader && emp.team_leader_site_id !== site.id) {
+          emp.is_team_leader = false;
+          emp.team_leader_site_id = null;
+        }
+        emp.updated_at = nowISO();
+      });
+    }
+
     // generated-document metadata (both output modes) — the PDFs themselves
     // are regenerated on demand from this frozen snapshot
     db.nocDocuments = db.nocDocuments.filter((d) => d.noc_id !== existing.id);
@@ -4174,13 +4232,17 @@ export const demoApi = {
         created_at: nowISO(),
       });
     });
-    saveAndEmit(['noc_record', 'noc_employee', 'noc_document']);
+    // site / employee / site_transfer / branch so every page watching those
+    // (Sites, Branches, attendance…) refreshes with the auto-registered site
+    saveAndEmit(['noc_record', 'noc_employee', 'noc_document', 'site', 'employee', 'site_transfer', 'branch']);
     return { ...existing, employees: existing.employees.map((e) => ({ ...e })) };
   },
 
   /** Duplicate any NOC into a fresh draft (PRD §20-B) — recipient, project,
-   *  template, branding and employee selection (incl. per-employee company
-   *  overrides) all carry over; the reference stays unassigned. */
+   *  branch, template, branding and employee selection (incl. per-employee
+   *  company overrides) all carry over; the reference stays unassigned and
+   *  any site the original auto-registered is forgotten (this copy registers
+   *  its own at finalisation, if the project still isn't a known site). */
   async duplicateNoc(id: string): Promise<NocRecord> {
     const src = db.nocRecords.find((r) => r.id === id);
     if (!src) throw new Error('NOC record not found');
@@ -4192,6 +4254,8 @@ export const demoApi = {
       noc_reference: null,
       status: 'draft',
       finalised_at: null,
+      created_site_id: null,
+      created_site_name: null,
       created_by_name: me?.name ?? src.created_by_name,
       created_at: nowISO(),
       updated_at: nowISO(),

@@ -16,8 +16,8 @@
 // ============================================================================
 
 import {
-  ArrowLeft, BadgeCheck, Building2, CalendarDays, Check, FileText, Layers, Loader2,
-  Plus, Save, Search, Trash2, UserPlus, Users, X,
+  ArrowLeft, BadgeCheck, Building2, CalendarDays, Check, FileText, GitBranch, Layers, Loader2,
+  MapPin, Plus, Save, Search, Trash2, UserPlus, Users, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -36,7 +36,8 @@ import {
   NOC_PLACEHOLDERS, formatNocDate, nocPlaceholderContext, nocTodayYMD, renderNocText,
 } from '@/lib/noc';
 import type {
-  Company, NocCompanyAsset, NocEmployeeSearchRow, NocOutputMode, NocRecord, NocRecordInput, NocTemplate,
+  BranchWithCount, Company, NocCompanyAsset, NocEmployeeSearchRow, NocOutputMode, NocRecord,
+  NocRecordInput, NocTemplate, SiteWithCount,
 } from '@/lib/types';
 import { DEFAULT_NOC_LAYOUT } from '@/lib/types';
 import { useAppStore } from '@/store/app-store';
@@ -77,6 +78,8 @@ export function NocCreatePage() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [templates, setTemplates] = useState<NocTemplate[]>([]);
   const [assets, setAssets] = useState<NocCompanyAsset[]>([]);
+  const [branches, setBranches] = useState<BranchWithCount[]>([]);
+  const [sites, setSites] = useState<SiteWithCount[]>([]);
 
   const [companyId, setCompanyId] = useState('');
   const [templateId, setTemplateId] = useState('none');
@@ -84,6 +87,7 @@ export function NocCreatePage() {
   const [poBox, setPoBox] = useState('');
   const [location, setLocation] = useState('');
   const [project, setProject] = useState('');
+  const [branchId, setBranchId] = useState('');
   const [nocDate, setNocDate] = useState(nocTodayYMD());
   const [subject, setSubject] = useState('NO OBJECTION CERTIFICATE');
   const [body, setBody] = useState('');
@@ -111,15 +115,19 @@ export function NocCreatePage() {
    *  duplicate), even when this page stayed mounted the whole time. */
   const loadKeyRef = useRef<string | null>(null);
 
-  // ---- load catalogues (companies / templates) -----------------------------
+  // ---- load catalogues (companies / templates / branches / sites) -------------
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const [comps, tpls] = await Promise.all([dataApi.listCompanies(), dataApi.listNocTemplates()]);
+        const [comps, tpls, brs, sts] = await Promise.all([
+          dataApi.listCompanies(), dataApi.listNocTemplates(), dataApi.listBranches(), dataApi.listSites(),
+        ]);
         if (cancelled) return;
         setCompanies(comps);
         setTemplates(tpls);
+        setBranches(brs.filter((b) => b.is_active));
+        setSites(sts);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Failed to load the NOC catalogue');
       }
@@ -142,6 +150,7 @@ export function NocCreatePage() {
       setPoBox('');
       setLocation('');
       setProject('');
+      setBranchId('');
       setNocDate(nocTodayYMD());
       setSubject('NO OBJECTION CERTIFICATE');
       setBody('');
@@ -169,6 +178,7 @@ export function NocCreatePage() {
         setPoBox(rec.recipient_po_box ?? '');
         setLocation(rec.recipient_location ?? '');
         setProject(rec.project_name);
+        setBranchId(rec.branch_id ?? '');
         setNocDate(rec.noc_date || nocTodayYMD());
         setSubject(rec.subject || 'NO OBJECTION CERTIFICATE');
         setBody(rec.body_content);
@@ -263,6 +273,14 @@ export function NocCreatePage() {
     [templates, companyId],
   );
 
+  /** the site whose name matches the typed project (case-insensitive — the
+   *  same rule the engines use at finalisation) — null = a brand-new project */
+  const knownSite = useMemo(() => {
+    const name = project.trim().toLowerCase();
+    if (!name) return null;
+    return sites.find((s) => s.name.toLowerCase() === name) ?? null;
+  }, [project, sites]);
+
   const assetsOf = (type: string) => assets.filter((a) => a.asset_type === type);
   const assetUrl = (id: string | null): string | null =>
     id && id !== 'none' ? assets.find((a) => a.id === id)?.data_url ?? null : null;
@@ -295,6 +313,10 @@ export function NocCreatePage() {
     recipient_po_box: poBox || null,
     recipient_location: location || null,
     project_name: project,
+    branch_id: branchId || null,
+    branch_name: branches.find((b) => b.id === branchId)?.name ?? null,
+    created_site_id: null,
+    created_site_name: null,
     noc_date: nocDate,
     subject,
     body_content: body,
@@ -322,9 +344,9 @@ export function NocCreatePage() {
     finalised_at: null,
     created_at: '',
     updated_at: '',
-  }), [companyId, companies, templates, templateId, recipient, poBox, location, project, nocDate,
-    subject, body, closing, letterheadId, sealId, signatureId, signatoryName, signatoryPhone,
-    signatoryEmail, selected]);
+  }), [companyId, companies, templates, templateId, recipient, poBox, location, project, branchId,
+    branches, nocDate, subject, body, closing, letterheadId, sealId, signatureId, signatoryName,
+    signatoryPhone, signatoryEmail, selected]);
 
   const buildInput = (): NocRecordInput => ({
     issuing_company_id: companyId,
@@ -333,6 +355,7 @@ export function NocCreatePage() {
     recipient_po_box: poBox,
     recipient_location: location,
     project_name: project,
+    branch_id: branchId || null,
     noc_date: nocDate,
     subject,
     body_content: body,
@@ -380,6 +403,15 @@ export function NocCreatePage() {
         : await dataApi.createNocDraft(input).then((r) => r.id);
       const rec = await dataApi.finaliseNoc(id, input);
       toast.success(`NOC finalised — ${rec.noc_reference}`);
+      // the project auto-registered as a new site → tell the issuer what happened
+      if (rec.created_site_name) {
+        const moved = rec.employees.filter((e) => e.employee_id).length;
+        toast.success(
+          `"${rec.created_site_name}" registered as a new site under ${rec.branch_name ?? 'its branch'} — `
+          + `${moved} team member${moved === 1 ? '' : 's'} added (set the team leader later from Sites)`,
+          { duration: 7000 },
+        );
+      }
       draftIdRef.current = null;
       openNocRecord(rec.id);
     } catch (err) {
@@ -390,7 +422,7 @@ export function NocCreatePage() {
     }
   };
 
-  const canFinalise = !!(companyId && recipient.trim() && project.trim()
+  const canFinalise = !!(companyId && recipient.trim() && project.trim() && branchId
     && /^\d{4}-\d{2}-\d{2}$/.test(nocDate) && subject.trim() && body.trim() && selected.length > 0);
 
   const insertPlaceholder = (token: string) => {
@@ -454,9 +486,9 @@ export function NocCreatePage() {
             </Select>
           </Section>
 
-          {/* step 3 — recipient + project */}
-          <Section icon={<CalendarDays size={15} aria-hidden />} title="3 · Recipient & project"
-            sub="The NOC is addressed to the recipient company for the named project.">
+          {/* step 3 — recipient, branch + project */}
+          <Section icon={<CalendarDays size={15} aria-hidden />} title="3 · Recipient, branch & project"
+            sub="The NOC is addressed to the recipient company for the named project — the branch decides where the project registers as a site.">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="noc-recipient">Recipient company *</Label>
@@ -473,6 +505,35 @@ export function NocCreatePage() {
               <div className="space-y-1.5">
                 <Label htmlFor="noc-project">Project name *</Label>
                 <Input id="noc-project" value={project} onChange={(e) => setProject(e.target.value)} placeholder="DUBAI FESTIVAL CITY" />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <GitBranch size={12} className="text-muted-foreground" aria-hidden />
+                  <Label htmlFor="noc-branch">Prepared for branch *</Label>
+                </div>
+                <Select value={branchId} onValueChange={setBranchId}>
+                  <SelectTrigger id="noc-branch" aria-label="Prepared for branch">
+                    <SelectValue placeholder="Choose the branch" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {branches.map((b) => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="sm:col-span-2">
+                {knownSite ? (
+                  <p className="flex items-start gap-1.5 rounded-lg border border-muted bg-muted/30 px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                    <MapPin size={12} className="mt-0.5 shrink-0" aria-hidden />
+                    "{project.trim()}" already exists as a site{knownSite.branch_id ? ` under ${branches.find((b) => b.id === knownSite.branch_id)?.name ?? 'its branch'}` : ''} — finalising this NOC will not create another one.
+                  </p>
+                ) : (
+                  <p className="flex items-start gap-1.5 rounded-lg border border-brand/25 bg-brand/5 px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                    <MapPin size={12} className="mt-0.5 shrink-0 text-brand" aria-hidden />
+                    {project.trim()
+                      ? <>New project — "{project.trim()}" will be registered as a site under the selected branch when this NOC is finalised, with the listed employees as its team (team leader can be set later).</>
+                      : <>New projects register as sites under the selected branch automatically when the NOC is finalised — no manual site creation needed.</>}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="noc-date">NOC date *</Label>
@@ -698,9 +759,10 @@ export function NocCreatePage() {
             <AlertDialogTitle>Finalise this NOC?</AlertDialogTitle>
             <AlertDialogDescription>
               {selected.length} employee{selected.length === 1 ? '' : 's'} · {recipient || 'recipient'} ·{' '}
-              {project || 'project'}. On finalisation the template content, employee details and branding
-              are frozen as snapshots, a unique NOC-YYYY-NNNN reference is assigned and the document
-              becomes immutable.
+              {project || 'project'} · {branches.find((b) => b.id === branchId)?.name ?? 'no branch'}. On
+              finalisation the template content, employee details and branding are frozen as snapshots,
+              a unique NOC-YYYY-NNNN reference is assigned and the document becomes immutable.
+              {!knownSite && project.trim() && ' If the project is not an existing site yet, it is registered as a new site under the selected branch with the listed employees as its team — set the team leader later from Sites.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

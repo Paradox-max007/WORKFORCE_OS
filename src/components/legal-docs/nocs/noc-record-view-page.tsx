@@ -11,7 +11,7 @@
 
 import {
   Archive, ArchiveRestore, ArrowLeft, BadgeCheck, Copy, Download, FileText,
-  Layers, Loader2, Printer, Settings2,
+  GitBranch, Layers, Loader2, MapPin, Printer, Settings2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -149,6 +149,7 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                 ['Issuing company', noc.issuing_company_name],
                 ['Recipient', noc.recipient_company],
                 ['Project', noc.project_name],
+                ['Branch', noc.branch_name ?? '—'],
                 ['Template', `${noc.template_name}${noc.template_version ? ` — v${noc.template_version}` : ''}`],
                 ['Employees', String(noc.employees.length)],
                 ['Created by', noc.created_by_name ?? '—'],
@@ -160,6 +161,21 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                 </div>
               ))}
             </dl>
+            {noc.branch_name && (
+              <p className="mt-2 flex items-start gap-1.5 rounded-lg border bg-muted/30 px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                <GitBranch size={12} className="mt-0.5 shrink-0" aria-hidden />
+                Prepared for {noc.branch_name}
+                {noc.created_site_name
+                  ? ` — "${noc.created_site_name}" was registered as a new site under this branch by this NOC.`
+                  : ' — the project was already a known site, so no new site was created.'}
+              </p>
+            )}
+            {noc.created_site_name && !noc.branch_name && (
+              <p className="mt-2 flex items-start gap-1.5 rounded-lg border bg-muted/30 px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                <MapPin size={12} className="mt-0.5 shrink-0" aria-hidden />
+                Registered "${noc.created_site_name}" as a new site.
+              </p>
+            )}
           </div>
 
           {/* PDF actions (PRD §8.4) */}

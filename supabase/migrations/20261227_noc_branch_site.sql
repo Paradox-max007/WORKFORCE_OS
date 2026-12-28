@@ -284,7 +284,10 @@ begin
     into v_max
   from public.noc_record
   where noc_reference like 'NOC-' || v_year::text || '-%';
-  v_reference := 'NOC-' || v_year::text || '-' || lpad(coalesce(v_max, 0) + 1, 4, '0');
+  -- lpad() takes (text, int, text) — PL/pgSQL does not implicitly cast
+  -- integer → text, so the counter MUST be cast or finalisation dies with
+  -- "function lpad(integer, integer, unknown) does not exist".
+  v_reference := 'NOC-' || v_year::text || '-' || lpad((coalesce(v_max, 0) + 1)::text, 4, '0');
 
   update public.noc_record set
     noc_reference = v_reference,

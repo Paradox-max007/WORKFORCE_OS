@@ -53,8 +53,10 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 
 -- seed the default catalog once (admins can rename / extend / deactivate it)
-insert into public.uniform_material (name, needs_size, quantity_available, is_active)
-select * from (values
+-- (is_active falls back to its default true — the VALUES produce 3 columns,
+-- so the target list must name exactly those 3)
+insert into public.uniform_material (name, needs_size, quantity_available)
+select name, needs_size, qty from (values
   ('Uniform',       true,  50),
   ('Shoes',         true,  50),
   ('Helmet',        false, 50),

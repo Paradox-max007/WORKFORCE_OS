@@ -288,8 +288,10 @@ drop policy if exists uniform_material_select on public.uniform_material;
 create policy uniform_material_select on public.uniform_material
   for select using (public.is_staff());
 
-insert into public.uniform_material (name, needs_size, quantity_available, is_active)
-select * from (values
+-- (is_active falls back to its default true — the VALUES produce 3 columns,
+-- so the target list must name exactly those 3)
+insert into public.uniform_material (name, needs_size, quantity_available)
+select name, needs_size, qty from (values
   ('Uniform',       true,  50),
   ('Shoes',         true,  50),
   ('Helmet',        false, 50),
@@ -2155,11 +2157,11 @@ end $$;
 -- uniform_material stock changes on issue / restore), so they must stream
 -- their UPDATEs too. (20261127 / 20261127b)
 alter table public.employee         replica identity full;
-alter table public.medicine         replica identity full;
-alter table public.medicine_record  replica identity full;
-alter table public.payroll_employee replica identity full;
 alter table public.uniform_registry replica identity full;
 alter table public.uniform_material replica identity full;
+-- (payroll_employee is created in the Payroll section below, medicine +
+-- medicine_record in the Medicine Registry section — their replica identity
+-- alters live next to their DDL)
 
 -- ============================================================================
 -- 15. FUNCTION GRANTS (final pass)
@@ -2300,6 +2302,9 @@ create table if not exists public.payroll_employee (
   unique (payroll_period_id, employee_id)
 );
 create index if not exists idx_payroll_emp_period on public.payroll_employee(payroll_period_id);
+-- replica identity full — moved here from the block above so it runs after
+-- this table exists (20261127 ordering fix)
+alter table public.payroll_employee replica identity full;
 
 -- 1g. Payroll employee × site (Salary Sheet site-group rows) ------------------
 create table if not exists public.payroll_employee_site (
@@ -12112,6 +12117,10 @@ create index if not exists idx_medicine_record_cut on public.medicine_record(cut
 
 alter table public.medicine         enable row level security;
 alter table public.medicine_record  enable row level security;
+-- replica identity full — moved here from the block above: this DDL section
+-- runs AFTER the tables exist (20261127 ordering fix)
+alter table public.medicine         replica identity full;
+alter table public.medicine_record  replica identity full;
 
 -- reads mirror warning / fine / termination_letter (writes go through the
 -- security-definer RPCs below)

@@ -1143,7 +1143,7 @@ begin
     into v_max
   from public.noc_record
   where noc_reference like 'NOC-' || v_year::text || '-%';
-  v_reference := 'NOC-' || v_year::text || '-' || lpad(coalesce(v_max, 0) + 1, 4, '0');
+  v_reference := 'NOC-' || v_year::text || '-' || lpad((coalesce(v_max, 0) + 1)::text, 4, '0');
 
   update public.noc_record set
     noc_reference = v_reference,

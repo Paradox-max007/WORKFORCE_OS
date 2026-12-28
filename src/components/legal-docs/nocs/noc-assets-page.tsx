@@ -25,6 +25,7 @@ import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { EmptyState, SkeletonRows } from '@/components/shared/primitives';
 import { dataApi, isDemoMode } from '@/lib/data';
+import { classifyLetterheadArtwork } from '@/lib/noc-letterhead';
 import { supabase } from '@/lib/supabase/client';
 import type { Company, NocAssetType, NocCompanyAsset } from '@/lib/types';
 import { useAuthStore } from '@/store/auth-store';
@@ -32,7 +33,7 @@ import { useRealtimeVersion } from '@/store/realtime';
 import { cn } from '@/lib/utils';
 
 const ASSET_KINDS: { type: NocAssetType; label: string; plural: string; icon: React.ReactNode; hint: string }[] = [
-  { type: 'letterhead', label: 'Letterhead', plural: 'Letterheads', icon: <ImageIcon size={15} aria-hidden />, hint: 'Full-page A4 artwork (header + footer bands) — PNG / JPG' },
+  { type: 'letterhead', label: 'Letterhead', plural: 'Letterheads', icon: <ImageIcon size={15} aria-hidden />, hint: 'Full A4 sheet or a header band strip — placed at its true shape, never stretched — PNG / JPG' },
   { type: 'seal', label: 'Seal', plural: 'Seals', icon: <Stamp size={15} aria-hidden />, hint: 'Round company stamp — transparent PNG works best' },
   { type: 'signature', label: 'Signature', plural: 'Signatures', icon: <PenLine size={15} aria-hidden />, hint: 'Authorised signatory signature — transparent PNG' },
 ];
@@ -59,6 +60,7 @@ export function NocAssetsPage() {
   const [uploadKind, setUploadKind] = useState<NocAssetType | null>(null);
   const [uploadPreview, setUploadPreview] = useState<string | null>(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadShape, setUploadShape] = useState<'band' | 'fullPage' | null>(null);
   const [uploadName, setUploadName] = useState('');
   const [saving, setSaving] = useState(false);
   const [renaming, setRenaming] = useState<NocCompanyAsset | null>(null);
@@ -102,7 +104,16 @@ export function NocAssetsPage() {
     }
     setUploadFile(file);
     setUploadName(uploadName || file.name.replace(/\.[a-z0-9]+$/i, ''));
-    void fileToDataUrl(file).then(setUploadPreview);
+    setUploadShape(null);
+    void fileToDataUrl(file).then((dataUrl) => {
+      setUploadPreview(dataUrl);
+      // measure the artwork's true shape so letterheads can tell the user how
+      // they will be placed (band across the top vs full-page background)
+      const img = new Image();
+      img.onload = () => setUploadShape(classifyLetterheadArtwork(img.naturalWidth, img.naturalHeight).kind);
+      img.onerror = () => setUploadShape(null);
+      img.src = dataUrl;
+    });
   };
 
   const saveUpload = async () => {
@@ -238,7 +249,7 @@ export function NocAssetsPage() {
                     </div>
                   </div>
                   {canEdit && (
-                    <Button size="sm" onClick={() => { setUploadKind(kind.type); setUploadPreview(null); setUploadFile(null); setUploadName(''); setTimeout(() => fileInputRef.current?.click(), 50); }}>
+                    <Button size="sm" onClick={() => { setUploadKind(kind.type); setUploadPreview(null); setUploadFile(null); setUploadShape(null); setUploadName(''); setTimeout(() => fileInputRef.current?.click(), 50); }}>
                       <Upload size={14} aria-hidden /> Upload {kind.label}
                     </Button>
                   )}
@@ -253,13 +264,15 @@ export function NocAssetsPage() {
                   <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {active.map((asset) => (
                       <div key={asset.id} className={cn('overflow-hidden rounded-lg border', asset.is_default ? 'border-brand/50 ring-1 ring-brand/25' : undefined)}>
-                        <div className={cn('flex h-28 items-center justify-center bg-[repeating-conic-gradient(#f4f4f5_0%_25%,#fafafa_0%_50%)] bg-[length:16px_16px] dark:bg-[repeating-conic-gradient(#27272a_0%_25%,#18181b_0%_50%)]', kind.type === 'letterhead' ? '' : 'p-3')}>
+                        <div className={cn('flex h-28 items-center justify-center bg-[repeating-conic-gradient(#f4f4f5_0%_25%,#fafafa_0%_50%)] bg-[length:16px_16px] dark:bg-[repeating-conic-gradient(#27272a_0%_25%,#18181b_0%_50%)]', kind.type === 'letterhead' ? 'p-2' : 'p-3')}>
                           {asset.data_url ? (
-                             
+                            // letterheads preview at their TRUE SHAPE — a band
+                            // strip shows as a strip, a full A4 sheet as a
+                            // page, never stretched to the card
                             <img
                               src={asset.data_url}
                               alt={asset.asset_name}
-                              className={kind.type === 'letterhead' ? 'h-full w-full object-fill' : 'max-h-full max-w-full object-contain'}
+                              className="max-h-full max-w-full object-contain"
                               draggable={false}
                             />
                           ) : (
@@ -337,12 +350,19 @@ export function NocAssetsPage() {
           <div className="space-y-3">
             <div className="flex h-40 items-center justify-center overflow-hidden rounded-lg border bg-muted/30">
               {uploadPreview ? (
-                 
-                <img src={uploadPreview} alt="Upload preview" className={uploadKind === 'letterhead' ? 'h-full w-full object-fill' : 'max-h-full max-w-full object-contain p-3'} />
+                // true-shape preview — never stretched
+                <img src={uploadPreview} alt="Upload preview" className="max-h-full max-w-full object-contain p-3" />
               ) : (
                 <Button variant="outline" onClick={() => fileInputRef.current?.click()}>Choose image…</Button>
               )}
             </div>
+            {uploadKind === 'letterhead' && uploadShape && (
+              <p className="rounded-lg border border-brand/25 bg-brand/5 px-2.5 py-2 text-xs text-brand">
+                {uploadShape === 'band'
+                  ? 'Header band detected — it will span the top of the page at this exact shape and the NOC content will start below it (never stretched to the whole page).'
+                  : 'Full A4 page detected — it will be used as the background of every NOC page at this exact shape.'}
+              </p>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="asset-name">Asset name</Label>
               <Input id="asset-name" value={uploadName} onChange={(e) => setUploadName(e.target.value)} placeholder="Arabian Shield — Letterhead" />

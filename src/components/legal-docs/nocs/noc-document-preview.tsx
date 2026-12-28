@@ -14,12 +14,22 @@
 // bar, exactly like the paginated PDF. The two PDF modes differ ONLY by the
 // letterhead: uploaded artwork, the BUILT-IN vector clone (no artwork
 // stored), or a blank band for pre-printed paper (hard copy).
+//
+// Uploaded letterhead artwork is used AT ITS TRUE SHAPE, never stretched:
+// a full A4 sheet becomes the page background, a letterhead PORTION (header
+// strip) spans the top of the page at its natural aspect and the content
+// starts below it — the shared classifier in lib/noc-letterhead.ts decides,
+// so the preview and the printed PDF match exactly.
 // ============================================================================
 
+import { useEffect, useState } from 'react';
 import type { NocEmployeeRow, NocOutputMode, NocRecord } from '@/lib/types';
 import { NOC_FOOTER_TAGLINE } from '@/lib/types';
 import { formatNocDate, nocPlaceholderContext, renderNocText, splitBoldSegments } from '@/lib/noc';
-import { LH_BAND_H, nocBrandWord } from '@/lib/noc-letterhead';
+import {
+  classifyLetterheadArtwork, LH_PAGE_H, LH_PAGE_W, nocBrandWord, nocContentTopMm,
+  type NocLetterheadArtworkLayout,
+} from '@/lib/noc-letterhead';
 import { cn } from '@/lib/utils';
 
 // ---------------------------------------------------------------------------
@@ -183,15 +193,48 @@ function FooterTaglineBar({ tagline }: { tagline: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// Uploaded artwork measurement — classify band vs full page from the image's
+// natural pixel size (same classifier the PDF engine uses), so the preview
+// places the artwork EXACTLY where the PDF will print it.
+// ---------------------------------------------------------------------------
+
+function useLetterheadArtwork(letterheadUrl?: string | null): NocLetterheadArtworkLayout | null {
+  // remember the measurement TOGETHER WITH the url it belongs to, so a change
+  // of artwork (or clearing it) naturally falls back to null until the new
+  // image has been measured — no synchronous state resets needed
+  const [measured, setMeasured] = useState<{ url: string; layout: NocLetterheadArtworkLayout | null } | null>(null);
+  useEffect(() => {
+    if (!letterheadUrl) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) {
+        setMeasured({
+          url: letterheadUrl,
+          layout: classifyLetterheadArtwork(img.naturalWidth, img.naturalHeight),
+        });
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) setMeasured({ url: letterheadUrl, layout: null });
+    };
+    img.src = letterheadUrl;
+    return () => { cancelled = true; };
+  }, [letterheadUrl]);
+  return measured && measured.url === letterheadUrl ? measured.layout : null;
+}
+
+// ---------------------------------------------------------------------------
 // One A4 sheet
 // ---------------------------------------------------------------------------
 
 function Sheet({
-  noc, mode, letterheadUrl, sealUrl, signatureUrl, employees, isFirst, isLast, totalPages, pageNumber,
+  noc, mode, letterheadUrl, artwork, sealUrl, signatureUrl, employees, isFirst, isLast, totalPages, pageNumber,
 }: {
   noc: NocRecord;
   mode: NocOutputMode;
   letterheadUrl?: string | null;
+  artwork?: NocLetterheadArtworkLayout | null;
   sealUrl?: string | null;
   signatureUrl?: string | null;
   employees: NocEmployeeRow[];
@@ -201,7 +244,7 @@ function Sheet({
   pageNumber: number;
 }) {
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
-  const topY = Math.max(mode === 'with_letterhead' ? LH_BAND_H + 3 : 30, layout.letterhead_reserve_mm);
+  const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork ?? null);
   const bottomY = 297 - Math.max(14, layout.footer_reserve_mm);
   const ctx = nocPlaceholderContext(noc);
   const useBuiltIn = mode === 'with_letterhead' && !letterheadUrl;
@@ -216,14 +259,32 @@ function Sheet({
       className="@container relative mx-auto aspect-[210/297] w-full select-none overflow-hidden rounded-lg border border-black/10 bg-white text-[#111] shadow-2xl"
       aria-label={`NOC document preview — page ${pageNumber} of ${totalPages}`}
     >
-      {/* full-page letterhead artwork — uploaded asset wins in soft-copy mode */}
-      {mode === 'with_letterhead' && letterheadUrl && (
-        <img
-          src={letterheadUrl}
-          alt=""
-          className="absolute inset-0 h-full w-full object-fill"
-          draggable={false}
-        />
+      {/* uploaded letterhead artwork — AT ITS TRUE SHAPE, never stretched:
+          a full A4 sheet becomes the page background (fitted, centred), a
+          letterhead portion / header strip spans the top of the page at its
+          natural aspect with the content starting below it (shared classifier
+          lib/noc-letterhead.ts — same placement the PDF prints) */}
+      {mode === 'with_letterhead' && letterheadUrl && artwork && (
+        artwork.kind === 'band' ? (
+          <img
+            src={letterheadUrl}
+            alt=""
+            className="absolute top-0 object-fill"
+            style={{
+              left: `${((artwork.x / LH_PAGE_W) * 100).toFixed(2)}%`,
+              width: `${((artwork.w / LH_PAGE_W) * 100).toFixed(2)}%`,
+              height: `${((artwork.h / LH_PAGE_H) * 100).toFixed(2)}%`,
+            }}
+            draggable={false}
+          />
+        ) : (
+          <img
+            src={letterheadUrl}
+            alt=""
+            className="absolute inset-0 h-full w-full object-contain"
+            draggable={false}
+          />
+        )
       )}
       {/* no artwork stored → the built-in vector letterhead + footer bar */}
       {useBuiltIn && <BuiltInLetterhead noc={noc} />}
@@ -373,8 +434,9 @@ export function NocDocumentPreview({
   signatureUrl?: string | null;
   className?: string;
 }) {
+  const artwork = useLetterheadArtwork(letterheadUrl);
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
-  const topY = Math.max(mode === 'with_letterhead' ? LH_BAND_H + 3 : 30, layout.letterhead_reserve_mm);
+  const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork);
   const bottomY = 297 - Math.max(14, layout.footer_reserve_mm);
   const pages = paginateNocEmployees(noc, topY, bottomY);
 
@@ -386,6 +448,7 @@ export function NocDocumentPreview({
           noc={noc}
           mode={mode}
           letterheadUrl={letterheadUrl}
+          artwork={artwork}
           sealUrl={sealUrl}
           signatureUrl={signatureUrl}
           employees={employees}

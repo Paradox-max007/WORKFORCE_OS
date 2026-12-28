@@ -27,7 +27,8 @@ import type { NocEmployeeRow, NocOutputMode, NocRecord } from '@/lib/types';
 import { NOC_FOOTER_TAGLINE } from '@/lib/types';
 import { formatNocDate, nocPdfFileName, nocPlaceholderContext, renderNocText, splitBoldSegments } from '@/lib/noc';
 import {
-  drawBuiltInFooterBar, drawBuiltInLetterhead, LH_BAND_H, nocLetterheadBrand,
+  classifyLetterheadArtwork, drawBuiltInFooterBar, drawBuiltInLetterhead,
+  nocContentTopMm, nocLetterheadBrand, type NocLetterheadArtworkLayout,
 } from '@/lib/noc-letterhead';
 
 // ---------------------------------------------------------------------------
@@ -68,18 +69,13 @@ function decodeImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Draw a loaded image fitted to the A4 page, aspect ratio preserved and
- *  never stretched beyond the page (PRD §7.2). Used for the letterhead
- *  background — call BEFORE any content so it stays underneath. */
-function drawPageBackground(doc: jsPDF, bg: LoadedImage): void {
-  const ratio = bg.h / bg.w;
-  let w = PAGE_W;
-  let h = PAGE_W * ratio;
-  if (h > PAGE_H) {
-    h = PAGE_H;
-    w = PAGE_H / ratio;
-  }
-  doc.addImage(bg.url, 'PNG', (PAGE_W - w) / 2, 0, w, h);
+/** Draw the uploaded letterhead artwork EXACTLY where the shared classifier
+ *  places it (lib/noc-letterhead.ts): a full A4 sheet becomes the page
+ *  background (fitted, centred), a band / letterhead portion spans the top of
+ *  the page at its natural aspect — never stretched to the whole page.
+ *  Call BEFORE any content so the artwork stays underneath. */
+function drawArtwork(doc: jsPDF, bg: LoadedImage, placement: NocLetterheadArtworkLayout): void {
+  doc.addImage(bg.url, 'PNG', placement.x, placement.y, placement.w, placement.h);
 }
 
 // ---------------------------------------------------------------------------
@@ -138,12 +134,13 @@ export async function generateNocPdf(
   // repeat on EVERY page. Hard copy: everything stays blank for pre-printed
   // paper. jsPDF stacks draw calls, so furniture is drawn FIRST on each page.
   const useBuiltIn = mode === 'with_letterhead' && !letterhead;
+  const artwork = letterhead ? classifyLetterheadArtwork(letterhead.w, letterhead.h) : null;
   const brand = nocLetterheadBrand(noc);
   const tagline = noc.layout_config?.footer_tagline ?? NOC_FOOTER_TAGLINE;
 
   const drawFurniture = () => {
-    if (letterhead) {
-      drawPageBackground(doc, letterhead);
+    if (letterhead && artwork) {
+      drawArtwork(doc, letterhead, artwork);
     } else if (useBuiltIn) {
       drawBuiltInLetterhead(doc, brand);
       drawBuiltInFooterBar(doc, tagline);
@@ -152,11 +149,9 @@ export async function generateNocPdf(
   drawFurniture();
 
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
-  // soft copy: never let content climb into the built-in band
-  const topY = Math.max(
-    mode === 'with_letterhead' ? LH_BAND_H + 3 : 30,
-    layout.letterhead_reserve_mm,
-  );
+  // soft copy: never let content climb into the letterhead — the built-in band
+  // by default, or BELOW a band artwork's true drawn height (shared formula)
+  const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork);
   const bottomY = PAGE_H - Math.max(14, layout.footer_reserve_mm);
   let y = topY;
 

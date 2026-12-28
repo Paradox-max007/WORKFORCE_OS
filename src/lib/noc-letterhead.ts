@@ -48,6 +48,87 @@ export const LH_BAND_RULE_Y = 34.4;
 export const FOOTER_BAR_RULE_Y = 286;
 export const FOOTER_BAR_TEXT_Y = 291.2;
 
+// ---------------------------------------------------------------------------
+// Uploaded-artwork placement — band vs full page
+// ---------------------------------------------------------------------------
+// Uploaded letterhead artwork comes in TWO shapes and each is used as-is,
+// ASPECT-PRESERVED (never stretched to fill the sheet):
+//   fullPage — a complete A4 sheet (aspect w/h ≈ 210/297 ≈ 0.707): drawn as
+//              the whole page background, fitted inside A4 and centred;
+//   band     — a letterhead PORTION / header strip (wider than tall): drawn
+//              across the TOP of the page at full width and its natural
+//              height, and the document content starts BELOW it. A band so
+//              tall it would swallow the sheet is scaled down proportionally
+//              and centred (still its true shape).
+// The classifier is shared by the jsPDF engine and the HTML live preview so
+// the printed PDF and the on-screen sheet match exactly.
+
+/** w/h at/below which artwork is treated as a full A4 page (0.707 = A4
+ *  portrait; a little slack for scans/crops). Anything wider is a band. */
+export const LH_FULLPAGE_ASPECT_MAX = 0.85;
+/** tallest a band artwork may draw, as a share of the page height */
+export const LH_BAND_MAX_PAGE_SHARE = 0.45;
+/** breathing room between a band artwork and the content below it (mm) */
+export const LH_BAND_GAP = 3;
+
+export type NocLetterheadArtworkKind = 'band' | 'fullPage';
+
+export interface NocLetterheadArtworkLayout {
+  kind: NocLetterheadArtworkKind;
+  /** placement on the A4 page (mm, top-left origin) — the box always keeps
+   *  the artwork's true aspect ratio */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Classify uploaded artwork by its pixel aspect and compute its exact
+ *  aspect-true placement on the A4 page. */
+export function classifyLetterheadArtwork(wPx: number, hPx: number): NocLetterheadArtworkLayout {
+  const safeW = wPx > 0 ? wPx : 1;
+  const safeH = hPx > 0 ? hPx : 1;
+  const pxRatio = safeW / safeH; // w/h of the artwork itself
+
+  if (pxRatio <= LH_FULLPAGE_ASPECT_MAX) {
+    // full page — fit the whole A4 sheet, centred, aspect preserved
+    const mmRatio = safeH / safeW;
+    let w = LH_PAGE_W;
+    let h = LH_PAGE_W * mmRatio;
+    if (h > LH_PAGE_H) {
+      h = LH_PAGE_H;
+      w = LH_PAGE_H / mmRatio;
+    }
+    return { kind: 'fullPage', x: (LH_PAGE_W - w) / 2, y: 0, w, h };
+  }
+
+  // band — full page width at its natural height; a band taller than the
+  // allowed share is scaled down (same aspect) and centred horizontally
+  let w = LH_PAGE_W;
+  let h = LH_PAGE_W * (safeH / safeW);
+  const maxH = LH_PAGE_H * LH_BAND_MAX_PAGE_SHARE;
+  if (h > maxH) {
+    h = maxH;
+    w = h * (safeW / safeH);
+  }
+  return { kind: 'band', x: (LH_PAGE_W - w) / 2, y: 0, w, h };
+}
+
+/** Content top edge (mm) for a NOC page — shared by the jsPDF engine and the
+ *  HTML live preview. The content never climbs into the letterhead: the
+ *  built-in band by default, or BELOW a band artwork's true drawn height; the
+ *  template's header reserve always wins when it asks for more room. */
+export function nocContentTopMm(
+  mode: 'with_letterhead' | 'without_letterhead',
+  headerReserveMm: number,
+  artwork: NocLetterheadArtworkLayout | null,
+): number {
+  const base = mode === 'with_letterhead'
+    ? artwork?.kind === 'band' ? artwork.h + LH_BAND_GAP : LH_BAND_H + 3
+    : 30;
+  return Math.max(base, headerReserveMm);
+}
+
 const INK = [17, 17, 17] as const;
 const ICON_COLORS = {
   phone: [18, 158, 74] as const,   // green

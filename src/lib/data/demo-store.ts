@@ -389,11 +389,17 @@ export function buildDemoSeal(companyName: string): string | null {
   const S = 380;
   const canvas = document.createElement('canvas');
   canvas.width = S; canvas.height = S;
-  const g = canvas.getContext('2d');
-  if (!g) return null;
+  drawSealInto(canvas.getContext('2d'), companyName, S);
+  return canvas.toDataURL('image/png');
+}
+
+/** The seal's vector art — shared by the standalone (legacy) seal and the
+ *  combined sign & seal stamp. */
+function drawSealInto(g: CanvasRenderingContext2D | null, companyName: string, S: number): void {
+  if (!g) return;
   const c = S / 2;
   g.strokeStyle = '#1e3a8a';
-  g.lineWidth = 10;
+  g.lineWidth = S * 0.026;
   g.beginPath(); g.arc(c, c, c - 12, 0, Math.PI * 2); g.stroke();
   g.lineWidth = 3;
   g.beginPath(); g.arc(c, c, c - 34, 0, Math.PI * 2); g.stroke();
@@ -412,7 +418,7 @@ export function buildDemoSeal(companyName: string): string | null {
     ? firstWord.toUpperCase()
     : sealWords.map((w) => w[0]!.toUpperCase()).slice(0, 3).join('')) || 'NOC';
   g.fillStyle = '#1e3a8a';
-  g.font = `bold ${initials.length > 2 ? 88 : 104}px Georgia, serif`;
+  g.font = `bold ${initials.length > 2 ? S * 0.23 : S * 0.27}px Georgia, serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText(initials, c, c - 14);
@@ -420,7 +426,35 @@ export function buildDemoSeal(companyName: string): string | null {
   g.fillText(companyName.toUpperCase().slice(0, 34), c, c + 48);
   g.font = '13px Georgia, serif';
   g.fillText('DUBAI · U.A.E.', c, c + 72);
-  return canvas.toDataURL('image/png');
+}
+
+/** The signature's vector strokes — shared by the standalone (legacy)
+ *  signature and the combined sign & seal stamp. Drawn around (x0, yMid)
+ *  scaled by `k`. */
+function drawSignatureInto(g: CanvasRenderingContext2D | null, x0: number, yMid: number, k: number): void {
+  if (!g) return;
+  g.strokeStyle = '#1e3a8a';
+  g.lineWidth = 4.5 * k;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  g.beginPath();
+  g.moveTo(x0 + 64 * k, yMid - 20 * k);
+  g.bezierCurveTo(x0 + 92 * k, yMid - 110 * k, x0 + 136 * k, yMid - 110 * k, x0 + 124 * k, yMid - 38 * k);
+  g.bezierCurveTo(x0 + 118 * k, yMid + 2 * k, x0 + 164 * k, yMid + 4 * k, x0 + 196 * k, yMid - 48 * k);
+  g.bezierCurveTo(x0 + 222 * k, yMid - 88 * k, x0 + 254 * k, yMid - 78 * k, x0 + 258 * k, yMid - 44 * k);
+  g.bezierCurveTo(x0 + 263 * k, yMid - 12 * k, x0 + 308 * k, yMid - 18 * k, x0 + 340 * k, yMid - 54 * k);
+  g.bezierCurveTo(x0 + 362 * k, yMid - 82 * k, x0 + 398 * k, yMid - 72 * k, x0 + 402 * k, yMid - 44 * k);
+  g.bezierCurveTo(x0 + 406 * k, yMid - 22 * k, x0 + 438 * k, yMid - 26 * k, x0 + 456 * k, yMid - 46 * k);
+  g.stroke();
+  // flourish underline
+  g.lineWidth = 2.2 * k;
+  g.beginPath();
+  g.moveTo(x0 + 64 * k, yMid + 10 * k);
+  g.quadraticCurveTo(x0 + 260 * k, yMid, x0 + 456 * k, yMid + 8 * k);
+  g.stroke();
+  g.beginPath();
+  g.arc(x0 + 468 * k, yMid + 6 * k, 3 * k, 0, Math.PI * 2);
+  g.fillStyle = '#1e3a8a'; g.fill();
 }
 
 /** Draw a cursive-style signature (bezier strokes + underline) as a transparent PNG. */
@@ -429,30 +463,28 @@ export function buildDemoSignature(_signatory: string): string | null {
   const W = 520, H = 170;
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
+  drawSignatureInto(canvas.getContext('2d'), 0, 88, 1);
+  return canvas.toDataURL('image/png');
+}
+
+/** Draw the COMBINED sign & seal stamp as one transparent PNG — the round
+ *  company seal with the cursive signature sweeping over it, exactly the
+ *  single-image stamp the NOC closing block prints. */
+export function buildDemoSignAndSeal(companyName: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const W = 560, H = 300;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d');
   if (!g) return null;
-  g.strokeStyle = '#1e3a8a';
-  g.lineWidth = 4.5;
-  g.lineCap = 'round';
-  g.lineJoin = 'round';
-  g.beginPath();
-  g.moveTo(64, 108);
-  g.bezierCurveTo(92, 18, 136, 18, 124, 92);
-  g.bezierCurveTo(118, 132, 164, 134, 196, 82);
-  g.bezierCurveTo(222, 42, 254, 52, 258, 86);
-  g.bezierCurveTo(263, 118, 308, 112, 340, 76);
-  g.bezierCurveTo(362, 50, 398, 60, 402, 86);
-  g.bezierCurveTo(406, 108, 438, 104, 456, 84);
-  g.stroke();
-  // flourish underline
-  g.lineWidth = 2.2;
-  g.beginPath();
-  g.moveTo(64, 138);
-  g.quadraticCurveTo(260, 128, 456, 136);
-  g.stroke();
-  g.beginPath();
-  g.arc(468, 134, 3, 0, Math.PI * 2);
-  g.fillStyle = '#1e3a8a'; g.fill();
+  // the seal, scaled to ~240px, seated bottom-right (drawn through an
+  // offscreen canvas so the translation is exact)
+  const off = document.createElement('canvas');
+  off.width = 240; off.height = 240;
+  drawSealInto(off.getContext('2d'), companyName, 240);
+  g.drawImage(off, W - 250, H - 246);
+  // the signature sweeping over the seal's upper-left
+  drawSignatureInto(g, 10, 150, 1.05);
   return canvas.toDataURL('image/png');
 }
 
@@ -465,7 +497,7 @@ export function defaultNocAssetsForCompany(
 ): NocCompanyAsset[] {
   const t = nowISO();
   const mk = (
-    asset_type: 'letterhead' | 'seal' | 'signature', asset_name: string,
+    asset_type: NocCompanyAsset['asset_type'], asset_name: string,
     dataUrl: string | null, isDefault: boolean,
   ): NocCompanyAsset => ({
     id: uid(), company_id: company.id, company_name: company.name,
@@ -481,8 +513,7 @@ export function defaultNocAssetsForCompany(
     ...(opts?.withoutLetterhead ? [] : [
       mk('letterhead', `${company.name} — Letterhead`, buildDemoLetterhead(company.name), true),
     ]),
-    mk('seal', `${company.name} — Company Seal`, buildDemoSeal(company.name), true),
-    mk('signature', 'Authorised Signature', buildDemoSignature('Authorised Signatory'), true),
+    mk('sign_and_seal', `${company.name} — Sign & Seal`, buildDemoSignAndSeal(company.name), true),
   ];
 }
 
@@ -498,7 +529,7 @@ export function buildAsmDemoNoc(
   nocReference: string,
   nocDate: string,
   finalisedAt: string,
-  branding?: { sealAssetId?: string | null; signatureAssetId?: string | null },
+  branding?: { signAndSealAssetId?: string | null },
 ): NocRecord {
   const id = uid();
   return {
@@ -524,8 +555,8 @@ export function buildAsmDemoNoc(
     body_content: template?.body_content ?? NOC_DEFAULT_BODY,
     closing_content: template?.closing_content ?? NOC_DEFAULT_CLOSING,
     letterhead_asset_id: null, // → the built-in letterhead in soft copy
-    seal_asset_id: branding?.sealAssetId ?? null,
-    signature_asset_id: branding?.signatureAssetId ?? null,
+    footer_asset_id: null,     // → the built-in footer bar in soft copy
+    sign_and_seal_asset_id: branding?.signAndSealAssetId ?? null,
     signature_name: 'Ms. Mafeeda',
     signature_phone: '050 797 4153',
     signature_email: 'noc@asmcontracting.ae',
@@ -1642,10 +1673,10 @@ function seedDB(): DemoDB {
     layout_config: { ...t.layout_config },
     created_by_name: t.created_by_name, created_at: t.created_at,
   }));
-  // branding assets — ASM Contracting LLC gets seal + signature only (its
-  // soft copy uses the BUILT-IN letterhead); every other company gets the
-  // default trio; Arabian Shield a second letterhead so "multiple letterheads
-  // per company" is demoable
+  // branding assets — ASM Contracting LLC gets its sign & seal only (its
+  // soft copy uses the BUILT-IN letterhead + footer bar); every other company
+  // gets the defaults; Arabian Shield a second letterhead so "multiple
+  // letterheads per company" is demoable
   db.nocAssets = [
     ...defaultNocAssetsForCompany(asm, { withoutLetterhead: true }),
     ...defaultNocAssetsForCompany(arabianShield),
@@ -1663,11 +1694,9 @@ function seedDB(): DemoDB {
     });
   }
   const shieldLetterhead = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'letterhead' && a.is_default)!;
-  const shieldSeal = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'seal' && a.is_default)!;
-  const shieldSignature = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'signature' && a.is_default)!;
+  const shieldSignSeal = db.nocAssets.find((a) => a.company_id === arabianShield.id && a.asset_type === 'sign_and_seal' && a.is_default)!;
   const gulfLetterhead = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'letterhead' && a.is_default)!;
-  const gulfSeal = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'seal' && a.is_default)!;
-  const gulfSignature = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'signature' && a.is_default)!;
+  const gulfSignSeal = db.nocAssets.find((a) => a.company_id === gulfContracting.id && a.asset_type === 'sign_and_seal' && a.is_default)!;
 
   /** employee directory row → NOC snapshot row (trade falls back to position —
    *  the demo employees have no trade_id, exactly like live deployments) */
@@ -1690,8 +1719,7 @@ function seedDB(): DemoDB {
     ref: string | null, status: 'draft' | 'generated', company: Company,
     template: NocTemplate, recipient: string, poBox: string, location: string,
     project: string, dateOffsetDays: number, emps: Employee[],
-    lh: NocCompanyAsset | undefined, seal: NocCompanyAsset | undefined,
-    sig: NocCompanyAsset | undefined,
+    lh: NocCompanyAsset | undefined, signSeal: NocCompanyAsset | undefined,
   ): NocRecord => {
     const id = uid();
     const nocDate = dOffIcp(dateOffsetDays);
@@ -1711,8 +1739,8 @@ function seedDB(): DemoDB {
       body_content: template.body_content,
       closing_content: template.closing_content,
       letterhead_asset_id: lh?.id ?? null,
-      seal_asset_id: seal?.id ?? null,
-      signature_asset_id: sig?.id ?? null,
+      footer_asset_id: null,
+      sign_and_seal_asset_id: signSeal?.id ?? null,
       signature_name: 'Amira Sultan',
       signature_phone: '+971 4 123 4567',
       signature_email: 'noc@pulse.example',
@@ -1731,34 +1759,33 @@ function seedDB(): DemoDB {
     'PERFECT FINISH COATING L.L.C', '283246', 'Dubai, UAE',
     'DUBAI FESTIVAL CITY', -2,
     [rajesh, iqbal, arun],
-    shieldLetterhead, shieldSeal, shieldSignature,
+    shieldLetterhead, shieldSignSeal,
   );
   const noc2 = mkNoc(
     `NOC-${year}-0002`, 'generated', gulfContracting, siteT,
     'AL SAHEL CONTRACTING COMPANY LLC', '118855', 'Dubai, UAE',
     'J-269 SEA POINT', -5,
     [dilip, joseph],
-    gulfLetterhead, gulfSeal, gulfSignature,
+    gulfLetterhead, gulfSignSeal,
   );
   const noc3 = mkNoc(
     null, 'draft', arabianShield, standardT,
     'MARINA HOLDINGS', '51122', 'Dubai Marina, UAE',
     'MARINA HEIGHTS TOWER — FACADE WORKS', 0,
     [rahim, sandeep],
-    shieldLetterhead, shieldSeal, shieldSignature,
+    shieldLetterhead, shieldSignSeal,
   );
   // the reference-letter showcase — ASM Contracting LLC issues the cloned
   // NOC (LEADERS-FORT / SIDRA / MALIKI AMOUSSOU HILTI) with the built-in
   // letterhead: no letterhead asset, the vector design carries the soft copy
-  const asmSeal = db.nocAssets.find((a) => a.company_id === asm.id && a.asset_type === 'seal' && a.is_default)!;
-  const asmSignature = db.nocAssets.find((a) => a.company_id === asm.id && a.asset_type === 'signature' && a.is_default)!;
+  const asmSignSeal = db.nocAssets.find((a) => a.company_id === asm.id && a.asset_type === 'sign_and_seal' && a.is_default)!;
   const asmNoc = buildAsmDemoNoc(
     asm, standardT,
     db.nocTemplateVersions.find((v) => v.template_id === standardT.id)?.id ?? null,
     superP.name,
     `NOC-${year}-0003`, dOffIcp(-2),
     new Date(Date.now() - 2 * 86400000).toISOString(),
-    { sealAssetId: asmSeal?.id ?? null, signatureAssetId: asmSignature?.id ?? null },
+    { signAndSealAssetId: asmSignSeal?.id ?? null },
   );
   db.nocRecords = [asmNoc, noc1, noc2, noc3];
   db.nocDocuments = ([asmNoc, noc1, noc2] as const).flatMap((n): NocDocumentMeta[] => [
@@ -1886,6 +1913,43 @@ function loadDB(): DemoDB {
         if (!parsed.nocTemplates) parsed.nocTemplates = defaultNocTemplates();
         if (!parsed.nocTemplateVersions) parsed.nocTemplateVersions = [];
         if (!parsed.nocAssets) parsed.nocAssets = [];
+        // sign & seal merge (20261229): the old separate 'seal' + 'signature'
+        // assets collapse into ONE combined 'sign_and_seal' kind. Each company
+        // keeps exactly ONE default of the merged kind — the ex-seal default
+        // wins (the round stamp is the visually critical one).
+        // (rows are read through a widened type: persisted databases may still
+        // carry the retired 'seal' / 'signature' kinds)
+        const healedAssets = parsed.nocAssets as Array<Omit<NocCompanyAsset, 'asset_type'> & { asset_type: string }>;
+        const exSealDefaultCompanies = new Set(
+          healedAssets.filter((a) => a.asset_type === 'seal' && a.is_default).map((a) => a.company_id),
+        );
+        const seenSignSealDefault = new Set<string>();
+        healedAssets.forEach((a) => {
+          if (a.asset_type === 'seal' || a.asset_type === 'signature') {
+            a.asset_type = 'sign_and_seal';
+            a.asset_name = a.asset_name.replace(/— (Company Seal|Signature)$/, '— Sign & Seal (legacy)');
+          }
+          if (a.asset_type === 'sign_and_seal' && a.is_default) {
+            const isExSeal = /Sign & Seal \(legacy\)$/.test(a.asset_name)
+              || a.asset_name.includes('Company Seal');
+            const keep = isExSeal || !exSealDefaultCompanies.has(a.company_id)
+              ? !seenSignSealDefault.has(a.company_id)
+              : false; // an ex-signature default while the company HAS an ex-seal default → demote
+            a.is_default = keep;
+            if (keep) seenSignSealDefault.add(a.company_id);
+          }
+        });
+        parsed.nocRecords?.forEach((r) => {
+          const legacy = r as unknown as Record<string, unknown>;
+          const legacySeal = legacy.seal_asset_id as string | null | undefined;
+          const legacySig = legacy.signature_asset_id as string | null | undefined;
+          if (r.sign_and_seal_asset_id == null) {
+            r.sign_and_seal_asset_id = legacySig ?? legacySeal ?? null;
+          }
+          if (r.footer_asset_id === undefined) r.footer_asset_id = null;
+          delete legacy.seal_asset_id;
+          delete legacy.signature_asset_id;
+        });
         // NOC reference-letter restyle (also shipped without a version bump) —
         // refresh master templates still carrying the pre-restyle default
         // declaration / closing / layout. Issued NOC snapshots stay frozen.
@@ -1909,7 +1973,7 @@ function loadDB(): DemoDB {
         if (!parsed.nocAssets.some((a) => a.company_id === asmHeal.id)) {
           parsed.nocAssets.push(...defaultNocAssetsForCompany(asmHeal, { withoutLetterhead: true }));
         }
-        // every company missing its branding trio gets the defaults (older
+        // every company missing its branding set gets the defaults (older
         // databases keep whatever assets they already stored) — ASM keeps its
         // built-in letterhead instead
         parsed.companies?.forEach((c) => {
@@ -1917,8 +1981,7 @@ function loadDB(): DemoDB {
           const add: NocCompanyAsset[] = [];
           const defaults = defaultNocAssetsForCompany(c);
           if (c.name !== asmName && !has('letterhead')) add.push(...defaults.filter((a) => a.asset_type === 'letterhead'));
-          if (!has('seal')) add.push(...defaults.filter((a) => a.asset_type === 'seal'));
-          if (!has('signature')) add.push(...defaults.filter((a) => a.asset_type === 'signature'));
+          if (!has('sign_and_seal')) add.push(...defaults.filter((a) => a.asset_type === 'sign_and_seal'));
           parsed.nocAssets!.push(...add);
         });
         if (!parsed.nocRecords) parsed.nocRecords = [];
@@ -1942,8 +2005,7 @@ function loadDB(): DemoDB {
           const asmRec = buildAsmDemoNoc(
             asmHeal, tplHeal, verId, 'Super Admin', ref, healDate, healFinalised,
             {
-              sealAssetId: parsed.nocAssets.find((a) => a.company_id === asmHeal.id && a.asset_type === 'seal' && a.is_active)?.id ?? null,
-              signatureAssetId: parsed.nocAssets.find((a) => a.company_id === asmHeal.id && a.asset_type === 'signature' && a.is_active)?.id ?? null,
+              signAndSealAssetId: parsed.nocAssets.find((a) => a.company_id === asmHeal.id && a.asset_type === 'sign_and_seal' && a.is_active)?.id ?? null,
             },
           );
           parsed.nocRecords.unshift(asmRec);

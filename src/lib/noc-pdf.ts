@@ -25,10 +25,11 @@
 import jsPDF from 'jspdf';
 import type { NocEmployeeRow, NocOutputMode, NocRecord } from '@/lib/types';
 import { NOC_FOOTER_TAGLINE } from '@/lib/types';
-import { formatNocDate, nocPdfFileName, nocPlaceholderContext, renderNocText, splitBoldSegments } from '@/lib/noc';
+import { formatNocDate, nocBodySegments, nocPdfFileName, nocPlaceholderContext, renderNocText } from '@/lib/noc';
 import {
-  classifyLetterheadArtwork, drawBuiltInFooterBar, drawBuiltInLetterhead,
-  nocContentTopMm, nocLetterheadBrand, type NocLetterheadArtworkLayout,
+  classifyFooterArtwork, classifyLetterheadArtwork, drawBuiltInFooterBar, drawBuiltInLetterhead,
+  nocContentBottomMm, nocContentTopMm, nocLetterheadBrand,
+  type NocFooterArtworkLayout, type NocLetterheadArtworkLayout,
 } from '@/lib/noc-letterhead';
 
 // ---------------------------------------------------------------------------
@@ -108,11 +109,14 @@ const TABLE_COLS: { key: keyof NocEmployeeRow | 'no'; label: string; sub?: strin
 // ---------------------------------------------------------------------------
 
 export interface NocPdfAssets {
-  /** full-page letterhead artwork (data URL) — drawn only in with_letterhead;
-   *  when null the BUILT-IN vector letterhead is drawn instead (soft copy) */
+  /** letterhead artwork (data URL) — drawn only in with_letterhead; when
+   *  null the BUILT-IN vector letterhead is drawn instead (soft copy) */
   letterhead?: string | null;
-  seal?: string | null;
-  signature?: string | null;
+  /** footer artwork (data URL) — the bottom band of every soft-copy page;
+   *  when null the built-in footer bar is drawn with the built-in letterhead */
+  footer?: string | null;
+  /** the combined sign & seal stamp (data URL) — both output modes */
+  signAndSeal?: string | null;
 }
 
 export async function generateNocPdf(
@@ -120,21 +124,24 @@ export async function generateNocPdf(
   mode: NocOutputMode,
   assets: NocPdfAssets,
 ): Promise<jsPDF> {
-  const [letterhead, seal, signature] = await Promise.all([
+  const [letterhead, footer, signAndSeal] = await Promise.all([
     mode === 'with_letterhead' ? loadImage(assets.letterhead) : null,
-    loadImage(assets.seal),
-    loadImage(assets.signature),
+    mode === 'with_letterhead' ? loadImage(assets.footer) : null,
+    loadImage(assets.signAndSeal),
   ]);
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
 
   // ---- page furniture -------------------------------------------------------
-  // Soft copy: uploaded artwork wins; otherwise the built-in vector letterhead
-  // (lib/noc-letterhead.ts) + the footer tagline bar carry the branding and
-  // repeat on EVERY page. Hard copy: everything stays blank for pre-printed
-  // paper. jsPDF stacks draw calls, so furniture is drawn FIRST on each page.
+  // Soft copy: uploaded artwork wins — letterhead at the top, footer band at
+  // the bottom; with neither stored the built-in vector letterhead + footer
+  // bar (lib/noc-letterhead.ts) carry the branding and repeat on EVERY page.
+  // Hard copy: everything stays blank for pre-printed paper (its paper
+  // carries the artwork). jsPDF stacks draw calls, so furniture is drawn
+  // FIRST on each page.
   const useBuiltIn = mode === 'with_letterhead' && !letterhead;
   const artwork = letterhead ? classifyLetterheadArtwork(letterhead.w, letterhead.h) : null;
+  const footerArt: NocFooterArtworkLayout | null = footer ? classifyFooterArtwork(footer.w, footer.h) : null;
   const brand = nocLetterheadBrand(noc);
   const tagline = noc.layout_config?.footer_tagline ?? NOC_FOOTER_TAGLINE;
 
@@ -143,16 +150,22 @@ export async function generateNocPdf(
       drawArtwork(doc, letterhead, artwork);
     } else if (useBuiltIn) {
       drawBuiltInLetterhead(doc, brand);
+    }
+    // footer: uploaded artwork wins; the built-in tagline bar only pairs
+    // with the built-in letterhead (an uploaded letterhead governs the page)
+    if (footer && footerArt) {
+      doc.addImage(footer.url, 'PNG', footerArt.x, footerArt.y, footerArt.w, footerArt.h);
+    } else if (useBuiltIn) {
       drawBuiltInFooterBar(doc, tagline);
     }
   };
   drawFurniture();
 
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
-  // soft copy: never let content climb into the letterhead — the built-in band
-  // by default, or BELOW a band artwork's true drawn height (shared formula)
+  // soft copy: never let content climb into the letterhead or run into the
+  // footer artwork (shared formulas with the HTML live preview)
   const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork);
-  const bottomY = PAGE_H - Math.max(14, layout.footer_reserve_mm);
+  const bottomY = nocContentBottomMm(mode, layout.footer_reserve_mm, footerArt);
   let y = topY;
 
   const ctx = nocPlaceholderContext(noc);
@@ -207,11 +220,11 @@ export async function generateNocPdf(
   doc.text(noc.project_name || '—', MARGIN + 23.8, y);
   y += 8.5;
 
-  // ---- declaration paragraph (justified, issuer name in bold) ----------------
+  // ---- declaration paragraph (justified, {{company_name}} + issuer bold) ----
 
   const body = renderNocText(noc.body_content || '', ctx);
   if (body.trim()) {
-    const segments = splitBoldSegments(body, noc.issuing_company_name);
+    const segments = nocBodySegments(noc.body_content || '', ctx, noc.issuing_company_name);
     // tokenise into words carrying their weight, then pack + draw lines
     const words: { text: string; bold: boolean }[] = [];
     segments.forEach((seg) => {
@@ -354,7 +367,7 @@ export async function generateNocPdf(
 
   // ---- closing block (bottom-anchored, like the reference letter) ------------
   // Thanks & Regard / company / signatory / phone / email (blue, underlined)
-  // stacked on the left; the seal + signature images stamp the right side.
+  // stacked on the left; the combined SIGN & SEAL stamp sits on the right.
 
   const signatoryName = noc.signature_name || null;
   const closing = renderNocText(noc.closing_content || 'Thanks & Regard', ctx);
@@ -369,7 +382,7 @@ export async function generateNocPdf(
   const blockH = lines.length * lineGap + 4;
   ensureSpace(blockH + 6);
   // anchor near the bottom of the content area with breathing room above
-  // the footer bar (the reference letter leaves a comfortable gap there)
+  // the footer (the reference letter leaves a comfortable gap there)
   const blockTop = Math.max(y + 2, bottomY - blockH - 8);
   let sy = blockTop + 4.2;
 
@@ -393,20 +406,22 @@ export async function generateNocPdf(
     sy += lineGap;
   });
 
-  // seal (round company stamp) + signature sweeping over it, right side —
-  // mirroring the reference letter's stamped block
-  const sealW = 34;
-  const sealX = PAGE_W - MARGIN - sealW;
-  if (seal) {
-    const ratio = seal.h / seal.w;
-    const h = Math.min(36, sealW * ratio);
-    doc.addImage(seal.url, 'PNG', sealX, Math.max(blockTop - 3, topY), sealW, h);
-  }
-  if (signature) {
-    const ratio = signature.h / signature.w;
-    const w = 46;
-    const h = Math.min(20, w * ratio);
-    doc.addImage(signature.url, 'PNG', sealX - 12, blockTop + 4, w, h);
+  // the combined sign & seal stamp — one image containing the signature
+  // sweeping over the company seal, placed beside the closing block at its
+  // TRUE aspect (contained in a ~56 × 36 mm box, never stretched)
+  if (signAndSeal) {
+    const boxW = 56;
+    const boxH = 36;
+    const ratio = signAndSeal.h / signAndSeal.w;
+    let w = boxW;
+    let h = boxW * ratio;
+    if (h > boxH) {
+      h = boxH;
+      w = boxH / ratio;
+    }
+    const stampX = PAGE_W - MARGIN - w;
+    const stampY = Math.max(blockTop - 6, topY);
+    doc.addImage(signAndSeal.url, 'PNG', stampX, stampY, w, h);
   }
 
   return doc;

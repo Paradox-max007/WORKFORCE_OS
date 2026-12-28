@@ -1640,7 +1640,7 @@ function PermissionsDialog({
                     <div className="space-y-1 p-1.5">
                       {([
                         { permKey: 'noc_templates', label: 'NOC Templates', hint: 'Create / edit master NOC templates' },
-                        { permKey: 'noc_branding', label: 'Company Branding & Assets', hint: 'Manage letterheads, seals and signatures' },
+                        { permKey: 'noc_branding', label: 'Company Branding & Assets', hint: 'Manage letterheads, footers and sign & seals' },
                       ] as const).map((row) => (
                         <div key={row.permKey} className="flex items-center justify-between gap-3 rounded-md border bg-card/60 px-3 py-2">
                           <div className="min-w-0">

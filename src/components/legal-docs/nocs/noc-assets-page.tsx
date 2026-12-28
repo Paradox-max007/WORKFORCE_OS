@@ -3,8 +3,9 @@
 // ============================================================================
 // PULSE Workforce OS — Company branding & assets (PRD §7)
 // ----------------------------------------------------------------------------
-// Every company owns an INDEPENDENT asset library: letterheads (full-page A4
-// artwork), seals (transparent PNG) and signatures (transparent PNG).
+// Every company owns an INDEPENDENT asset library: letterheads (top-of-page
+// artwork), footers (bottom band artwork) and combined sign & seal stamps
+// (one image: the signature sweeping over the company seal).
 // Upload → preview → name → default; deactivate replaces deletion (issued
 // NOCs may still reference the asset). Demo mode stores inline data URLs;
 // production uploads to the private noc-assets Supabase bucket and keeps the
@@ -12,7 +13,7 @@
 // ============================================================================
 
 import {
-  Archive, Building2, Image as ImageIcon, Loader2, PenLine, Plus, ShieldCheck, Stamp, Upload,
+  Archive, Building2, Image as ImageIcon, Loader2, PenLine, Plus, ShieldCheck, Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -34,8 +35,8 @@ import { cn } from '@/lib/utils';
 
 const ASSET_KINDS: { type: NocAssetType; label: string; plural: string; icon: React.ReactNode; hint: string }[] = [
   { type: 'letterhead', label: 'Letterhead', plural: 'Letterheads', icon: <ImageIcon size={15} aria-hidden />, hint: 'Full A4 sheet or a header band strip — placed at its true shape, never stretched — PNG / JPG' },
-  { type: 'seal', label: 'Seal', plural: 'Seals', icon: <Stamp size={15} aria-hidden />, hint: 'Round company stamp — transparent PNG works best' },
-  { type: 'signature', label: 'Signature', plural: 'Signatures', icon: <PenLine size={15} aria-hidden />, hint: 'Authorised signatory signature — transparent PNG' },
+  { type: 'footer', label: 'Footer', plural: 'Footers', icon: <ImageIcon size={15} aria-hidden />, hint: 'Bottom band of every NOC page — placed at its true shape above the page bottom, never stretched — PNG / JPG' },
+  { type: 'sign_and_seal', label: 'Sign & Seal', plural: 'Sign & Seals', icon: <PenLine size={15} aria-hidden />, hint: 'The signature + company seal as ONE combined image — transparent PNG works best' },
 ];
 
 /** read a File as a data URL (preview + demo storage) */
@@ -361,6 +362,11 @@ export function NocAssetsPage() {
                 {uploadShape === 'band'
                   ? 'Header band detected — it will span the top of the page at this exact shape and the NOC content will start below it (never stretched to the whole page).'
                   : 'Full A4 page detected — it will be used as the background of every NOC page at this exact shape.'}
+              </p>
+            )}
+            {uploadKind === 'footer' && uploadShape && (
+              <p className="rounded-lg border border-brand/25 bg-brand/5 px-2.5 py-2 text-xs text-brand">
+                Footer band — it will span the bottom of every NOC page at this exact shape and the content stops above it (never stretched).
               </p>
             )}
             <div className="space-y-1.5">

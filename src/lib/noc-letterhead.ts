@@ -71,6 +71,11 @@ export const LH_BAND_MAX_PAGE_SHARE = 0.45;
 /** breathing room between a band artwork and the content below it (mm) */
 export const LH_BAND_GAP = 3;
 
+/** tallest a FOOTER band artwork may draw, as a share of the page height */
+export const LH_FOOTER_MAX_PAGE_SHARE = 0.25;
+/** breathing room between the content and a footer artwork above it (mm) */
+export const LH_FOOTER_GAP = 3;
+
 export type NocLetterheadArtworkKind = 'band' | 'fullPage';
 
 export interface NocLetterheadArtworkLayout {
@@ -114,6 +119,32 @@ export function classifyLetterheadArtwork(wPx: number, hPx: number): NocLetterhe
   return { kind: 'band', x: (LH_PAGE_W - w) / 2, y: 0, w, h };
 }
 
+/** Placement of an uploaded FOOTER artwork — the bottom-band twin of the
+ *  letterhead classifier: full page width at its natural height, ANCHORED TO
+ *  THE PAGE BOTTOM, never stretched. A footer taller than the allowed share
+ *  is scaled down (same aspect) and centred horizontally. (A footer is by
+ *  nature a wide strip, so there is no full-page variant.) */
+export interface NocFooterArtworkLayout {
+  x: number;
+  /** y of the artwork's TOP edge — LH_PAGE_H - h (flush with the bottom) */
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function classifyFooterArtwork(wPx: number, hPx: number): NocFooterArtworkLayout {
+  const safeW = wPx > 0 ? wPx : 1;
+  const safeH = hPx > 0 ? hPx : 1;
+  let w = LH_PAGE_W;
+  let h = LH_PAGE_W * (safeH / safeW);
+  const maxH = LH_PAGE_H * LH_FOOTER_MAX_PAGE_SHARE;
+  if (h > maxH) {
+    h = maxH;
+    w = h * (safeW / safeH);
+  }
+  return { x: (LH_PAGE_W - w) / 2, y: LH_PAGE_H - h, w, h };
+}
+
 /** Content top edge (mm) for a NOC page — shared by the jsPDF engine and the
  *  HTML live preview. The content never climbs into the letterhead: the
  *  built-in band by default, or BELOW a band artwork's true drawn height; the
@@ -127,6 +158,21 @@ export function nocContentTopMm(
     ? artwork?.kind === 'band' ? artwork.h + LH_BAND_GAP : LH_BAND_H + 3
     : 30;
   return Math.max(base, headerReserveMm);
+}
+
+/** Content bottom edge (mm) — the mirror of nocContentTopMm for the footer.
+ *  The content never runs into an uploaded footer artwork: its true drawn
+ *  height (plus breathing room) reserves the bottom of every page; the
+ *  template's footer reserve wins when it asks for more room. */
+export function nocContentBottomMm(
+  mode: 'with_letterhead' | 'without_letterhead',
+  footerReserveMm: number,
+  footerArtwork: NocFooterArtworkLayout | null,
+): number {
+  const base = mode === 'with_letterhead' && footerArtwork
+    ? footerArtwork.h + LH_FOOTER_GAP
+    : Math.max(14, footerReserveMm);
+  return LH_PAGE_H - Math.max(14, base);
 }
 
 const INK = [17, 17, 17] as const;

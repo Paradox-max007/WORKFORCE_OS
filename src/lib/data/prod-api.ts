@@ -122,8 +122,8 @@ function nocPayload(input: NocRecordInput): Record<string, unknown> {
     body_content: input.body_content,
     closing_content: input.closing_content ?? null,
     letterhead_asset_id: input.letterhead_asset_id ?? null,
-    seal_asset_id: input.seal_asset_id ?? null,
-    signature_asset_id: input.signature_asset_id ?? null,
+    footer_asset_id: input.footer_asset_id ?? null,
+    sign_and_seal_asset_id: input.sign_and_seal_asset_id ?? null,
     signature_name: input.signature_name ?? null,
     signature_phone: input.signature_phone ?? null,
     signature_email: input.signature_email ?? null,
@@ -1934,7 +1934,7 @@ export const prodApi = {
   async saveNocCompanyAsset(input: {
     id?: string;
     company_id: string;
-    asset_type: 'letterhead' | 'seal' | 'signature';
+    asset_type: NocCompanyAsset['asset_type'];
     asset_name: string;
     storage_path: string;
     data_url?: string | null;

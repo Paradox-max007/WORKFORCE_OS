@@ -1,18 +1,19 @@
 'use client';
 
 // ============================================================================
-// PULSE Workforce OS — Create NOC (PRD §5 & §9 — the central workflow)
+// PULSE Workforce OS — Create / Edit NOC (PRD §5 & §9 — the central workflow)
 // ----------------------------------------------------------------------------
 // Guided creation with a live A4 preview:
-//   1. issuing company (loads its letterheads / seals / signatures),
+//   1. issuing company (loads its letterheads / footers / sign & seals),
 //   2. template (loads subject / declaration / closing / layout — editable
 //      for THIS NOC only, never the master),
 //   3. recipient + project + date,
 //   4. searchable multi-select employees from the live directory (auto-filled
 //      details, per-employee Company override, no duplicates),
-//   5. branding assets + signatory block.
+//   5. branding assets (letterhead / footer / sign & seal) + signatory block.
 // Save as Draft or Finalise (snapshots frozen, NOC-YYYY-NNNN assigned).
-// Reopened drafts and duplicated NOCs preload every field.
+// Reopened drafts, duplicated NOCs AND finalised NOCs (editable — their
+// reference and finalisation date never change) preload every field.
 // ============================================================================
 
 import {
@@ -33,7 +34,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { dataApi } from '@/lib/data';
 import {
-  NOC_PLACEHOLDERS, formatNocDate, nocPlaceholderContext, nocTodayYMD, renderNocText,
+  NOC_PLACEHOLDERS, formatNocDate, nocBodySegments, nocPlaceholderContext, nocTodayYMD,
 } from '@/lib/noc';
 import type {
   BranchWithCount, Company, NocCompanyAsset, NocEmployeeSearchRow, NocOutputMode, NocRecord,
@@ -93,12 +94,18 @@ export function NocCreatePage() {
   const [body, setBody] = useState('');
   const [closing, setClosing] = useState('Thanks & Regard');
   const [letterheadId, setLetterheadId] = useState('none');
-  const [sealId, setSealId] = useState('none');
-  const [signatureId, setSignatureId] = useState('none');
+  const [footerId, setFooterId] = useState('none');
+  const [signSealId, setSignSealId] = useState('none');
   const [signatoryName, setSignatoryName] = useState('');
   const [signatoryPhone, setSignatoryPhone] = useState('');
   const [signatoryEmail, setSignatoryEmail] = useState('');
   const [selected, setSelected] = useState<SelectedEmployee[]>([]);
+
+  /** status of the record being edited — 'generated' means a FINALISED NOC
+   *  is being edited (its reference + finalisation date are preserved on
+   *  save; the Finalise button disappears — it is already finalised) */
+  const [editStatus, setEditStatus] = useState<'draft' | 'generated' | null>(null);
+  const [editReference, setEditReference] = useState<string | null>(null);
 
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [results, setResults] = useState<NocEmployeeSearchRow[]>([]);
@@ -144,6 +151,8 @@ export function NocCreatePage() {
     // fresh blank form (Create NOC from the dashboard)
     if (loadKey === '__new__') {
       draftIdRef.current = null;
+      setEditStatus(null);
+      setEditReference(null);
       setCompanyId('');
       setTemplateId('none');
       setRecipient('');
@@ -156,8 +165,8 @@ export function NocCreatePage() {
       setBody('');
       setClosing('Thanks & Regard');
       setLetterheadId('none');
-      setSealId('none');
-      setSignatureId('none');
+      setFooterId('none');
+      setSignSealId('none');
       setSignatoryName('');
       setSignatoryPhone('');
       setSignatoryEmail('');
@@ -172,6 +181,8 @@ export function NocCreatePage() {
         const rec = await dataApi.getNocRecord(loadKey);
         if (cancelled) return;
         draftIdRef.current = editingDraftId ?? null; // a duplicate is a NEW draft
+        setEditStatus(editingDraftId && rec.status !== 'draft' ? 'generated' : null);
+        setEditReference(rec.status !== 'draft' ? rec.noc_reference : null);
         setCompanyId(rec.issuing_company_id);
         setTemplateId(rec.template_id ?? 'none');
         setRecipient(rec.recipient_company);
@@ -184,8 +195,8 @@ export function NocCreatePage() {
         setBody(rec.body_content);
         setClosing(rec.closing_content || 'Thanks & Regard');
         setLetterheadId(rec.letterhead_asset_id ?? 'none');
-        setSealId(rec.seal_asset_id ?? 'none');
-        setSignatureId(rec.signature_asset_id ?? 'none');
+        setFooterId(rec.footer_asset_id ?? 'none');
+        setSignSealId(rec.sign_and_seal_asset_id ?? 'none');
         setSignatoryName(rec.signature_name ?? '');
         setSignatoryPhone(rec.signature_phone ?? '');
         setSignatoryEmail(rec.signature_email ?? '');
@@ -234,8 +245,8 @@ export function NocCreatePage() {
       return defaults(type)?.id ?? 'none';
     };
     setLetterheadId((c) => pick(c, 'letterhead'));
-    setSealId((c) => pick(c, 'seal'));
-    setSignatureId((c) => pick(c, 'signature'));
+    setFooterId((c) => pick(c, 'footer'));
+    setSignSealId((c) => pick(c, 'sign_and_seal'));
   }, [assets]);
 
   // ---- employee search (debounced) ------------------------------------------
@@ -301,8 +312,9 @@ export function NocCreatePage() {
   // ---- preview model + payload ------------------------------------------------
   const previewNoc = useMemo<NocRecord>(() => ({
     id: draftIdRef.current ?? 'preview',
-    noc_reference: null,
-    status: 'draft',
+    // editing a finalised NOC → the preview shows its real reference + status
+    noc_reference: editStatus === 'generated' ? editReference : null,
+    status: editStatus ?? 'draft',
     issuing_company_id: companyId,
     issuing_company_name: companies.find((c) => c.id === companyId)?.name ?? '—',
     template_id: templateId !== 'none' ? templateId : null,
@@ -322,8 +334,8 @@ export function NocCreatePage() {
     body_content: body,
     closing_content: closing,
     letterhead_asset_id: letterheadId !== 'none' ? letterheadId : null,
-    seal_asset_id: sealId !== 'none' ? sealId : null,
-    signature_asset_id: signatureId !== 'none' ? signatureId : null,
+    footer_asset_id: footerId !== 'none' ? footerId : null,
+    sign_and_seal_asset_id: signSealId !== 'none' ? signSealId : null,
     signature_name: signatoryName || null,
     signature_phone: signatoryPhone || null,
     signature_email: signatoryEmail || null,
@@ -345,8 +357,8 @@ export function NocCreatePage() {
     created_at: '',
     updated_at: '',
   }), [companyId, companies, templates, templateId, recipient, poBox, location, project, branchId,
-    branches, nocDate, subject, body, closing, letterheadId, sealId, signatureId, signatoryName,
-    signatoryPhone, signatoryEmail, selected]);
+    branches, nocDate, subject, body, closing, letterheadId, footerId, signSealId, signatoryName,
+    signatoryPhone, signatoryEmail, selected, editStatus, editReference]);
 
   const buildInput = (): NocRecordInput => ({
     issuing_company_id: companyId,
@@ -361,8 +373,8 @@ export function NocCreatePage() {
     body_content: body,
     closing_content: closing,
     letterhead_asset_id: letterheadId !== 'none' ? letterheadId : null,
-    seal_asset_id: sealId !== 'none' ? sealId : null,
-    signature_asset_id: signatureId !== 'none' ? signatureId : null,
+    footer_asset_id: footerId !== 'none' ? footerId : null,
+    sign_and_seal_asset_id: signSealId !== 'none' ? signSealId : null,
     signature_name: signatoryName,
     signature_phone: signatoryPhone,
     signature_email: signatoryEmail,
@@ -382,7 +394,12 @@ export function NocCreatePage() {
         ? await dataApi.updateNocDraft(draftIdRef.current, input)
         : await dataApi.createNocDraft(input);
       draftIdRef.current = rec.id;
-      toast.success(draftIdRef.current ? 'Draft saved' : 'Draft saved');
+      // editing a FINALISED NOC — the save re-issues the same reference
+      if (editStatus === 'generated') {
+        toast.success(`Changes saved — ${rec.noc_reference} re-issued with the updates`);
+      } else {
+        toast.success('Draft saved');
+      }
       if (thenOpen) openNocRecord(rec.id);
       return true;
     } catch (err) {
@@ -442,17 +459,26 @@ export function NocCreatePage() {
     <div className="space-y-4">
       {/* header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button variant="ghost" size="sm" onClick={() => setNocTab('records')}>
-          <ArrowLeft size={14} aria-hidden /> Back to NOC records
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => setNocTab('records')}>
+            <ArrowLeft size={14} aria-hidden /> Back to NOC records
+          </Button>
+          {editStatus === 'generated' && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-500">
+              <BadgeCheck size={12} aria-hidden /> Editing finalised {editReference} — saving keeps this reference
+            </span>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={saving} onClick={() => { void saveDraft(); }}>
             {saving ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Save size={15} aria-hidden />}
-            Save as Draft
+            {editStatus === 'generated' ? 'Save changes' : 'Save as Draft'}
           </Button>
-          <Button disabled={saving || !canFinalise} onClick={() => setFinaliseOpen(true)}>
-            <BadgeCheck size={15} aria-hidden /> Finalise NOC
-          </Button>
+          {editStatus !== 'generated' && (
+            <Button disabled={saving || !canFinalise} onClick={() => setFinaliseOpen(true)}>
+              <BadgeCheck size={15} aria-hidden /> Finalise NOC
+            </Button>
+          )}
         </div>
       </div>
 
@@ -461,7 +487,7 @@ export function NocCreatePage() {
         <div className="space-y-4">
           {/* step 1 — issuing company */}
           <Section icon={<Building2 size={15} aria-hidden />} title="1 · Issuing company"
-            sub="Selecting the company loads its letterheads, seals and signatures.">
+            sub="Selecting the company loads its letterheads, footers and sign & seals.">
             <Select value={companyId} onValueChange={setCompanyId}>
               <SelectTrigger aria-label="Issuing company"><SelectValue placeholder="Choose the issuing company" /></SelectTrigger>
               <SelectContent>
@@ -626,28 +652,29 @@ export function NocCreatePage() {
 
           {/* step 5 — branding + signatory */}
           <Section icon={<Layers size={15} aria-hidden />} title="5 · Branding & signatory"
-            sub="Letterhead, seal and signature for this NOC — with no uploaded letterhead the soft copy carries the built-in one.">
+            sub="Letterhead (top), footer (bottom band) and the combined sign & seal stamp — with no uploaded letterhead the soft copy carries the built-in one.">
             <div className="grid gap-3 sm:grid-cols-3">
               {([
                 ['Letterhead', letterheadId, setLetterheadId, 'letterhead'],
-                ['Seal', sealId, setSealId, 'seal'],
-                ['Signature', signatureId, setSignatureId, 'signature'],
+                ['Footer', footerId, setFooterId, 'footer'],
+                ['Sign & Seal', signSealId, setSignSealId, 'sign_and_seal'],
               ] as const).map(([label, value, setter, type]) => {
                 const list = assetsOf(type);
-                const isLetterhead = type === 'letterhead';
+                const hasNoneOption = type === 'letterhead' || type === 'footer';
                 return (
                   <div key={type} className="space-y-1.5">
                     <Label>{label}</Label>
-                    {list.length === 0 && !isLetterhead ? (
+                    {list.length === 0 && !hasNoneOption ? (
                       <p className="rounded-md border border-dashed px-2.5 py-2 text-[11px] leading-tight text-muted-foreground">
-                        No {label.toLowerCase()} stored for this company — add one under Company Branding & Assets.
+                        No sign & seal stored for this company — add one under Company Branding & Assets.
                       </p>
                     ) : (
                       <Select value={value} onValueChange={setter as (v: string) => void}>
                         <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {isLetterhead && <SelectItem value="none">Built-in letterhead (soft copy)</SelectItem>}
-                          {!isLetterhead && <SelectItem value="none">None</SelectItem>}
+                          {type === 'letterhead' && <SelectItem value="none">Built-in letterhead (soft copy)</SelectItem>}
+                          {type === 'footer' && <SelectItem value="none">Built-in footer bar (soft copy)</SelectItem>}
+                          {type === 'sign_and_seal' && <SelectItem value="none">None</SelectItem>}
                           {list.map((a) => (
                             <SelectItem key={a.id} value={a.id}>
                               {a.asset_name}{a.is_default ? ' · default' : ''}
@@ -715,11 +742,17 @@ export function NocCreatePage() {
               <Label htmlFor="noc-closing">Closing</Label>
               <Input id="noc-closing" value={closing} onChange={(e) => setClosing(e.target.value)} />
             </div>
-            {/* live rendered body preview (placeholders resolved) */}
+            {/* live rendered body preview (placeholders resolved — the
+                {{company_name}} token and the literal company name print BOLD,
+                exactly like the certificate) */}
             {body.trim() && (
               <div className="rounded-lg border bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">
                 <p className="mb-1 font-semibold text-foreground">Rendered declaration</p>
-                {renderNocText(body, ctx)}
+                <p className="text-foreground/80">
+                  {nocBodySegments(body, ctx, companies.find((c) => c.id === companyId)?.name).map((seg, i) => (
+                    <b key={i} className={seg.bold ? 'font-bold text-foreground' : 'font-normal'}>{seg.text}</b>
+                  ))}
+                </p>
               </div>
             )}
           </Section>
@@ -740,8 +773,8 @@ export function NocCreatePage() {
             noc={previewNoc}
             mode={mode}
             letterheadUrl={assetUrl(letterheadId)}
-            sealUrl={assetUrl(sealId)}
-            signatureUrl={assetUrl(signatureId)}
+            footerUrl={assetUrl(footerId)}
+            signAndSealUrl={assetUrl(signSealId)}
             className="max-w-full"
           />
           <p className="text-center text-[11px] leading-snug text-muted-foreground">
@@ -760,8 +793,9 @@ export function NocCreatePage() {
             <AlertDialogDescription>
               {selected.length} employee{selected.length === 1 ? '' : 's'} · {recipient || 'recipient'} ·{' '}
               {project || 'project'} · {branches.find((b) => b.id === branchId)?.name ?? 'no branch'}. On
-              finalisation the template content, employee details and branding are frozen as snapshots,
-              a unique NOC-YYYY-NNNN reference is assigned and the document becomes immutable.
+              finalisation the template content, employee details and branding are frozen as snapshots
+              and a unique NOC-YYYY-NNNN reference is assigned. The issued NOC stays editable —
+              later edits re-issue the SAME reference.
               {!knownSite && project.trim() && ' If the project is not an existing site yet, it is registered as a new site under the selected branch with the listed employees as its team — set the team leader later from Sites.'}
             </AlertDialogDescription>
           </AlertDialogHeader>

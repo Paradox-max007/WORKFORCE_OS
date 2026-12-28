@@ -3926,7 +3926,7 @@ export const demoApi = {
   async saveNocCompanyAsset(input: {
     id?: string;
     company_id: string;
-    asset_type: 'letterhead' | 'seal' | 'signature';
+    asset_type: NocCompanyAsset['asset_type'];
     asset_name: string;
     storage_path: string;
     data_url?: string | null;
@@ -4066,8 +4066,8 @@ export const demoApi = {
       body_content: '',
       closing_content: 'Thanks & Regards',
       letterhead_asset_id: null,
-      seal_asset_id: null,
-      signature_asset_id: null,
+      footer_asset_id: null,
+      sign_and_seal_asset_id: null,
       signature_name: null,
       signature_phone: null,
       signature_email: null,
@@ -4095,8 +4095,8 @@ export const demoApi = {
     base.body_content = (input.body_content ?? '').trim();
     base.closing_content = (input.closing_content ?? '').trim() || 'Thanks & Regards';
     base.letterhead_asset_id = input.letterhead_asset_id ?? null;
-    base.seal_asset_id = input.seal_asset_id ?? null;
-    base.signature_asset_id = input.signature_asset_id ?? null;
+    base.footer_asset_id = input.footer_asset_id ?? null;
+    base.sign_and_seal_asset_id = input.sign_and_seal_asset_id ?? null;
     base.signature_name = text(input.signature_name);
     base.signature_phone = text(input.signature_phone);
     base.signature_email = text(input.signature_email);
@@ -4118,14 +4118,39 @@ export const demoApi = {
   async updateNocDraft(id: string, input: NocRecordInput): Promise<NocRecord> {
     const existing = db.nocRecords.find((r) => r.id === id);
     if (!existing) throw new Error('NOC record not found');
-    if (existing.status !== 'draft') {
-      throw new Error('A finalised NOC is immutable — duplicate it to issue a corrected copy');
+    if (existing.status === 'archived') {
+      throw new Error('This NOC is archived — restore it before editing');
     }
-    const issues = validateNoc(input, 'draft');
+    // a FINALISED NOC stays editable: the reference, finalisation date and
+    // the site it auto-registered are preserved — only the document content
+    // + branding snapshots refresh (validation stays at finalise strictness
+    // so an issued document never goes half-filled)
+    const editingFinalised = existing.status === 'generated';
+    const issues = validateNoc(input, editingFinalised ? 'finalise' : 'draft');
     if (issues.length > 0) throw new Error(issues[0].message);
     const merged = this.applyNocInput(existing, input);
+    if (editingFinalised) {
+      merged.noc_reference = existing.noc_reference;
+      merged.status = 'generated';
+      merged.finalised_at = existing.finalised_at;
+      merged.created_site_id = existing.created_site_id;
+      merged.created_site_name = existing.created_site_name;
+    }
     Object.assign(existing, merged);
-    saveAndEmit(['noc_record', 'noc_employee']);
+    if (editingFinalised) {
+      // generated-document metadata follows the (possibly renamed) recipient
+      db.nocDocuments = db.nocDocuments.filter((d) => d.noc_id !== existing.id);
+      (['with_letterhead', 'without_letterhead'] as const).forEach((document_type) => {
+        db.nocDocuments.push({
+          id: uid(), noc_id: existing.id, document_type,
+          file_name: `${existing.noc_reference}-${document_type === 'with_letterhead' ? 'with' : 'without'}-letterhead.pdf`,
+          file_size: null,
+          storage_path: `demo://generated/${existing.id}/${document_type}`,
+          created_at: nowISO(),
+        });
+      });
+    }
+    saveAndEmit(['noc_record', 'noc_employee', ...(editingFinalised ? ['noc_document'] as const : [] as const)]);
     return { ...existing, employees: existing.employees.map((e) => ({ ...e })) };
   },
 
@@ -4152,8 +4177,8 @@ export const demoApi = {
       body_content: existing.body_content,
       closing_content: existing.closing_content,
       letterhead_asset_id: existing.letterhead_asset_id,
-      seal_asset_id: existing.seal_asset_id,
-      signature_asset_id: existing.signature_asset_id,
+      footer_asset_id: existing.footer_asset_id,
+      sign_and_seal_asset_id: existing.sign_and_seal_asset_id,
       signature_name: existing.signature_name,
       signature_phone: existing.signature_phone,
       signature_email: existing.signature_email,

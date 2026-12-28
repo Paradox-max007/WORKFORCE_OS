@@ -128,9 +128,9 @@ export function NocsDashboard() {
     setBusyId(rec.id);
     try {
       await downloadNocPdf(rec, mode, {
-        letterhead: assetUrl(rec.letterhead_asset_id),
-        seal: assetUrl(rec.seal_asset_id),
-        signature: assetUrl(rec.signature_asset_id),
+        letterhead: mode === 'with_letterhead' ? assetUrl(rec.letterhead_asset_id) : null,
+        footer: mode === 'with_letterhead' ? assetUrl(rec.footer_asset_id) : null,
+        signAndSeal: assetUrl(rec.sign_and_seal_asset_id),
       });
       toast.success(`${rec.noc_reference ?? 'Draft'} PDF downloaded`);
     } catch (err) {
@@ -280,6 +280,11 @@ export function NocsDashboard() {
                           {rec.status === 'draft' && (
                             <DropdownMenuItem onClick={() => startNocCreate({ editId: rec.id })}>
                               <Pencil size={14} aria-hidden /> Edit draft
+                            </DropdownMenuItem>
+                          )}
+                          {rec.status === 'generated' && (
+                            <DropdownMenuItem onClick={() => startNocCreate({ editId: rec.id })}>
+                              <Pencil size={14} aria-hidden /> Edit this NOC
                             </DropdownMenuItem>
                           )}
                           <DropdownMenuSeparator />

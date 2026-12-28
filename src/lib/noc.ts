@@ -27,7 +27,8 @@ export const NOC_PLACEHOLDERS: readonly NocPlaceholder[] = [
   { token: '{{recipient_po_box}}', label: 'Recipient P.O. Box', description: "Recipient's P.O. Box" },
   { token: '{{recipient_location}}', label: 'Recipient location', description: 'City / country of the recipient' },
   { token: '{{project_name}}', label: 'Project name', description: 'The project / site the workers deploy to' },
-  { token: '{{issuing_company}}', label: 'Issuing company', description: 'The company issuing the NOC' },
+  { token: '{{issuing_company}}', label: 'Issuing company', description: 'The company issuing the NOC (plain text)' },
+  { token: '{{company_name}}', label: 'Company name (bold)', description: 'The issuing company name — printed in BOLD, like the reference letter' },
   { token: '{{signatory_name}}', label: 'Signatory name', description: 'Authorised signatory' },
   { token: '{{signatory_phone}}', label: 'Contact number', description: "Signatory's phone number" },
   { token: '{{signatory_email}}', label: 'Email', description: "Signatory's email address" },
@@ -80,11 +81,18 @@ export function nocPlaceholderContext(noc: {
 }
 
 /** Replace every {{token}} with its context value (unknown tokens are left
- *  untouched so custom text like "{{note}}" survives editing). */
+ *  untouched so custom text like "{{note}}" survives editing). {{company_name}}
+ *  is an alias of {{issuing_company}} that additionally prints BOLD — see
+ *  nocBodySegments(). */
 export function renderNocText(text: string, ctx: NocPlaceholderContext): string {
   if (!text) return '';
   return text.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (match, key: string) => {
-    const value = ctx[key.toLowerCase() as keyof NocPlaceholderContext];
+    const k = key.toLowerCase();
+    if (k === 'company_name') {
+      const value = ctx.issuing_company;
+      return value == null || value === '' ? match : value;
+    }
+    const value = ctx[k as keyof NocPlaceholderContext];
     return value == null || value === '' ? match : value;
   });
 }
@@ -119,6 +127,66 @@ export function splitBoldSegments(text: string, boldNeedle: string | null | unde
     rest = rest.slice(idx + needle.length);
   }
   return segments;
+}
+
+// ---------------------------------------------------------------------------
+// The declaration's bold pipeline (shared by the PDF engine + live preview)
+// ---------------------------------------------------------------------------
+
+/** Bold markers sentinelling the {{company_name}} token inside resolved text.
+ *  Control characters cannot be typed into the editors, so they can never
+ *  collide with user content. */
+const BOLD_MARK_START = '\u0001';
+const BOLD_MARK_END = '\u0002';
+
+/** Resolve placeholders like renderNocText(), but wrap every {{company_name}}
+ *  substitution in bold markers so the splitter can emphasise exactly those
+ *  runs. */
+function renderNocTextMarked(text: string, ctx: NocPlaceholderContext): string {
+  if (!text) return '';
+  return text.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (match, key: string) => {
+    const k = key.toLowerCase();
+    if (k === 'company_name') {
+      const value = ctx.issuing_company;
+      return value == null || value === '' ? match : `${BOLD_MARK_START}${value}${BOLD_MARK_END}`;
+    }
+    const value = ctx[k as keyof NocPlaceholderContext];
+    return value == null || value === '' ? match : value;
+  });
+}
+
+/** The declaration paragraph's full bold pipeline — ONE function shared by
+ *  the jsPDF engine and the HTML live preview so both print identically:
+ *   1. resolve the {{placeholders}}, wrapping {{company_name}} in markers,
+ *   2. split the text into runs — marked runs are BOLD,
+ *   3. inside the plain runs, every literal occurrence of the issuing
+ *      company name is bolded too (the reference letter's emphasis), so
+ *      bodies typed without the token still match the reference format. */
+export function nocBodySegments(
+  text: string,
+  ctx: NocPlaceholderContext,
+  boldNeedle: string | null | undefined,
+): NocTextSegment[] {
+  const marked = renderNocTextMarked(text, ctx);
+  if (!marked) return [];
+  const spans: NocTextSegment[] = [];
+  const markRe = /\u0001([^\u0001\u0002]*)\u0002/g;
+  let rest = marked;
+  let m: RegExpExecArray | null;
+  while (rest) {
+    markRe.lastIndex = 0;
+    m = markRe.exec(rest);
+    if (!m) {
+      spans.push({ text: rest, bold: false });
+      break;
+    }
+    if (m.index > 0) spans.push({ text: rest.slice(0, m.index), bold: false });
+    spans.push({ text: m[1], bold: true });
+    rest = rest.slice(m.index + m[0].length);
+  }
+  const needle = (boldNeedle ?? '').trim();
+  if (!needle || needle === '—') return spans;
+  return spans.flatMap((s) => (s.bold ? [s] : splitBoldSegments(s.text, needle)));
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +271,7 @@ export function validateNoc(input: {
 // the live preview.
 // ---------------------------------------------------------------------------
 
-export const NOC_DEFAULT_BODY = `We would like the following workers of our organization to work with your company. Our company takes full responsibility for our workers as regards to their salary, welfare and any other requirements. In case of any injury or untoward incident at site we M/s {{issuing_company}}, take all Liabilities & Claims and take full responsibility for our workers.`;
+export const NOC_DEFAULT_BODY = `We would like the following workers of our organization to work with your company. Our company takes full responsibility for our workers as regards to their salary, welfare and any other requirements. In case of any injury or untoward incident at site we M/s {{company_name}}, take all Liabilities & Claims and take full responsibility for our workers.`;
 
 export const NOC_DEFAULT_CLOSING = 'Thanks & Regard';
 

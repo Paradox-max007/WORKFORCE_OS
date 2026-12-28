@@ -25,10 +25,11 @@
 import { useEffect, useState } from 'react';
 import type { NocEmployeeRow, NocOutputMode, NocRecord } from '@/lib/types';
 import { NOC_FOOTER_TAGLINE } from '@/lib/types';
-import { formatNocDate, nocPlaceholderContext, renderNocText, splitBoldSegments } from '@/lib/noc';
+import { formatNocDate, nocBodySegments, nocPlaceholderContext, renderNocText } from '@/lib/noc';
 import {
-  classifyLetterheadArtwork, LH_PAGE_H, LH_PAGE_W, nocBrandWord, nocContentTopMm,
-  type NocLetterheadArtworkLayout,
+  classifyFooterArtwork, classifyLetterheadArtwork, LH_PAGE_H, LH_PAGE_W, nocBrandWord,
+  nocContentBottomMm, nocContentTopMm,
+  type NocFooterArtworkLayout, type NocLetterheadArtworkLayout,
 } from '@/lib/noc-letterhead';
 import { cn } from '@/lib/utils';
 
@@ -194,49 +195,56 @@ function FooterTaglineBar({ tagline }: { tagline: string }) {
 
 // ---------------------------------------------------------------------------
 // Uploaded artwork measurement — classify band vs full page from the image's
-// natural pixel size (same classifier the PDF engine uses), so the preview
+// natural pixel size (same classifiers the PDF engine uses), so the preview
 // places the artwork EXACTLY where the PDF will print it.
 // ---------------------------------------------------------------------------
 
-function useLetterheadArtwork(letterheadUrl?: string | null): NocLetterheadArtworkLayout | null {
+function useArtworkLayout<T>(
+  url: string | null | undefined,
+  classify: (w: number, h: number) => T,
+): T | null {
   // remember the measurement TOGETHER WITH the url it belongs to, so a change
   // of artwork (or clearing it) naturally falls back to null until the new
   // image has been measured — no synchronous state resets needed
-  const [measured, setMeasured] = useState<{ url: string; layout: NocLetterheadArtworkLayout | null } | null>(null);
+  const [measured, setMeasured] = useState<{ url: string; layout: T | null } | null>(null);
   useEffect(() => {
-    if (!letterheadUrl) return;
+    if (!url) return;
     let cancelled = false;
     const img = new Image();
     img.onload = () => {
       if (!cancelled) {
-        setMeasured({
-          url: letterheadUrl,
-          layout: classifyLetterheadArtwork(img.naturalWidth, img.naturalHeight),
-        });
+        setMeasured({ url, layout: classify(img.naturalWidth, img.naturalHeight) });
       }
     };
     img.onerror = () => {
-      if (!cancelled) setMeasured({ url: letterheadUrl, layout: null });
+      if (!cancelled) setMeasured({ url, layout: null });
     };
-    img.src = letterheadUrl;
+    img.src = url;
     return () => { cancelled = true; };
-  }, [letterheadUrl]);
-  return measured && measured.url === letterheadUrl ? measured.layout : null;
+  }, [url]);
+  return measured && measured.url === url ? measured.layout : null;
 }
+
+const useLetterheadArtwork = (url?: string | null): NocLetterheadArtworkLayout | null =>
+  useArtworkLayout(url, classifyLetterheadArtwork);
+
+const useFooterArtwork = (url?: string | null): NocFooterArtworkLayout | null =>
+  useArtworkLayout(url, classifyFooterArtwork);
 
 // ---------------------------------------------------------------------------
 // One A4 sheet
 // ---------------------------------------------------------------------------
 
 function Sheet({
-  noc, mode, letterheadUrl, artwork, sealUrl, signatureUrl, employees, isFirst, isLast, totalPages, pageNumber,
+  noc, mode, letterheadUrl, artwork, footerUrl, footerArt, signAndSealUrl, employees, isFirst, isLast, totalPages, pageNumber,
 }: {
   noc: NocRecord;
   mode: NocOutputMode;
   letterheadUrl?: string | null;
   artwork?: NocLetterheadArtworkLayout | null;
-  sealUrl?: string | null;
-  signatureUrl?: string | null;
+  footerUrl?: string | null;
+  footerArt?: NocFooterArtworkLayout | null;
+  signAndSealUrl?: string | null;
   employees: NocEmployeeRow[];
   isFirst: boolean;
   isLast: boolean;
@@ -245,14 +253,11 @@ function Sheet({
 }) {
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
   const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork ?? null);
-  const bottomY = 297 - Math.max(14, layout.footer_reserve_mm);
+  const bottomY = nocContentBottomMm(mode, layout.footer_reserve_mm, footerArt ?? null);
   const ctx = nocPlaceholderContext(noc);
   const useBuiltIn = mode === 'with_letterhead' && !letterheadUrl;
   const tagline = noc.layout_config?.footer_tagline ?? NOC_FOOTER_TAGLINE;
-  const bodySegments = splitBoldSegments(
-    renderNocText(noc.body_content || '', ctx),
-    noc.issuing_company_name,
-  );
+  const bodySegments = nocBodySegments(noc.body_content || '', ctx, noc.issuing_company_name);
 
   return (
     <div
@@ -288,7 +293,25 @@ function Sheet({
       )}
       {/* no artwork stored → the built-in vector letterhead + footer bar */}
       {useBuiltIn && <BuiltInLetterhead noc={noc} />}
-      {useBuiltIn && <FooterTaglineBar tagline={tagline} />}
+      {useBuiltIn && !footerUrl && <FooterTaglineBar tagline={tagline} />}
+      {/* uploaded footer artwork — the bottom-band twin of the letterhead:
+          spans the bottom of the page at its TRUE shape, never stretched
+          (shared classifier lib/noc-letterhead.ts — same placement the PDF
+          prints; content reserves its height via nocContentBottomMm) */}
+      {mode === 'with_letterhead' && footerUrl && footerArt && (
+        <img
+          src={footerUrl}
+          alt=""
+          className="absolute object-fill"
+          style={{
+            left: `${((footerArt.x / LH_PAGE_W) * 100).toFixed(2)}%`,
+            top: `${((footerArt.y / LH_PAGE_H) * 100).toFixed(2)}%`,
+            width: `${((footerArt.w / LH_PAGE_W) * 100).toFixed(2)}%`,
+            height: `${((footerArt.h / LH_PAGE_H) * 100).toFixed(2)}%`,
+          }}
+          draggable={false}
+        />
+      )}
 
       {/* the document body — identical position in BOTH modes (PRD §8.2).
           Vertical padding in cqw (a fraction of the sheet WIDTH): CSS percentage
@@ -372,9 +395,9 @@ function Sheet({
         </table>
         )}
 
-        {/* closing block — bottom-left stack, seal + signature stamping the
-            right. pb mirrors the engine's 8mm breathing room above the
-            footer bar so the email never crowds the tagline rule. */}
+        {/* closing block — bottom-left stack, the combined SIGN & SEAL stamp
+            on the right. pb mirrors the engine's 8mm breathing room above the
+            footer so the email never crowds the footer band. */}
         {isLast && (
           <div className="mt-auto flex items-end justify-between gap-4 pt-[3cqw] pb-[3.8cqw]">
             <div className="min-w-0 space-y-[1cqw] text-[1.76cqw] font-bold leading-none">
@@ -386,15 +409,13 @@ function Sheet({
                 <p className="text-[#0000ff] underline">{noc.signature_email}</p>
               )}
             </div>
-            {(sealUrl || signatureUrl) && (
-              <div className="relative h-[16.5cqw] w-[23cqw] shrink-0">
-                {sealUrl && (
-                  <img src={sealUrl} alt="" className="absolute bottom-0 right-0 h-[16.2cqw] w-[16.2cqw] object-contain" draggable={false} />
-                )}
-                {signatureUrl && (
-                  <img src={signatureUrl} alt="" className="absolute left-0 top-[1cqw] h-[9cqw] w-[22cqw] object-contain" draggable={false} />
-                )}
-              </div>
+            {signAndSealUrl && (
+              <img
+                src={signAndSealUrl}
+                alt=""
+                className="h-[16.5cqw] w-[26.4cqw] shrink-0 object-contain object-right-bottom"
+                draggable={false}
+              />
             )}
           </div>
         )}
@@ -423,21 +444,22 @@ export function NocDocumentPreview({
   noc,
   mode,
   letterheadUrl,
-  sealUrl,
-  signatureUrl,
+  footerUrl,
+  signAndSealUrl,
   className,
 }: {
   noc: NocRecord;
   mode: NocOutputMode;
   letterheadUrl?: string | null;
-  sealUrl?: string | null;
-  signatureUrl?: string | null;
+  footerUrl?: string | null;
+  signAndSealUrl?: string | null;
   className?: string;
 }) {
   const artwork = useLetterheadArtwork(letterheadUrl);
+  const footerArt = useFooterArtwork(footerUrl);
   const layout = noc.layout_config ?? { letterhead_reserve_mm: 42, footer_reserve_mm: 20 };
   const topY = nocContentTopMm(mode, layout.letterhead_reserve_mm, artwork);
-  const bottomY = 297 - Math.max(14, layout.footer_reserve_mm);
+  const bottomY = nocContentBottomMm(mode, layout.footer_reserve_mm, footerArt);
   const pages = paginateNocEmployees(noc, topY, bottomY);
 
   return (
@@ -449,8 +471,9 @@ export function NocDocumentPreview({
           mode={mode}
           letterheadUrl={letterheadUrl}
           artwork={artwork}
-          sealUrl={sealUrl}
-          signatureUrl={signatureUrl}
+          footerUrl={footerUrl}
+          footerArt={footerArt}
+          signAndSealUrl={signAndSealUrl}
           employees={employees}
           isFirst={i === 0}
           isLast={i === pages.length - 1}

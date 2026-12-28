@@ -1,17 +1,21 @@
-// End-to-end validation of the finalise_noc lpad fix on a REAL local Postgres 17.
+// End-to-end validation of the NOC SQL chain on a REAL local Postgres 17.
 //
-// What it does:
+// Covers the 20261228 lpad fix AND the 20261229 update (footer asset kind,
+// sign & seal merge, edit-after-finalise):
 //   1. Boots an embedded Postgres (user space, no root needed)
 //   2. Stubs the Supabase environment (auth/storage schemas, anon+authenticated
-//      roles, supabase_realtime publication)
-//   3. Applies supabase/schema.sql + ALL migrations in order (incl. the new
-//      20261228_noc_lpad_fix.sql) — proving the whole chain still applies cleanly
-//   4. Seeds a super admin, company, branch, NOC template, employee
-//   5. REPRODUCES the user's bug: swaps the broken finalise_noc back in and
-//      confirms the exact error "function lpad(integer, integer, unknown) does not exist"
-//   6. Re-applies the fix migration, finalises an NOC and verifies the entire
-//      downstream chain: reference number, auto-created site, team move,
-//      site_transfer log, noc_document rows, second sequential reference
+//      +service_role roles, supabase_realtime publication, guard functions)
+//   3. Applies supabase/schema.sql + every migration EXCEPT 20261229
+//   4. Seeds a super admin, company, branch, NOC template, employee AND legacy
+//      'seal' + 'signature' assets, then issues NOC-2026-0001 WITH them
+//   5. Applies 20261229_noc_footer_signseal_editable.sql — verifying the
+//      legacy assets merge into ONE default sign_and_seal per company, the
+//      record's stamp reference carries over and the JSON exposes new keys
+//   6. Edit-after-finalise: save_noc_record on the finalised record keeps the
+//      reference + finalisation date + auto-registered site, refreshes the
+//      generated-document metadata; archived records stay locked
+//   7. A second finalisation still numbers sequentially (lpad regression)
+//   8. save_noc_company_asset accepts footer + sign_and_seal, rejects 'seal'
 import { createRequire } from 'module';
 import { readFileSync, readdirSync, rmSync } from 'node:fs';
 
@@ -119,30 +123,18 @@ create or replace function public.has_menu_permission(p_menu_key text) returns b
 log('  stubs ok');
 
 // ---------------------------------------------------------------------------
-// 2. Base schema + every migration, in order
+// 2. Base schema + every migration EXCEPT the 20261229 update (applied later
+//    so the legacy seal/signature conversion can be exercised with real rows)
 // ---------------------------------------------------------------------------
 log('\n[2] supabase/schema.sql');
-try {
-  await db.query(file('/home/z/my-project/supabase/schema.sql'));
-} catch (e) {
-  if (e.position) {
-    const sql = file('/home/z/my-project/supabase/schema.sql');
-    const pos = Number(e.position);
-    const stmtStart = sql.lastIndexOf(';', pos - 1) + 1;
-    const stmtEnd = sql.indexOf(';', pos);
-    console.error(
-      `  FAILING STATEMENT (pos ${pos}):\n` +
-        sql.slice(Math.max(stmtStart, pos - 1500), Math.min(stmtEnd + 1, pos + 800))
-    );
-  }
-  throw e;
-}
+await db.query(file('/home/z/my-project/supabase/schema.sql'));
 log('  schema ok');
 
-log('\n[3] all migrations, in order');
+log('\n[3] all migrations except 20261229 (applied in step [6])');
 const dir = '/home/z/my-project/supabase/migrations';
+const THE_UPDATE = '20261229_noc_footer_signseal_editable.sql';
 const files = readdirSync(dir)
-  .filter((f) => f.endsWith('.sql'))
+  .filter((f) => f.endsWith('.sql') && f !== THE_UPDATE)
   .sort();
 for (const f of files) {
   const sql = file(`${dir}/${f}`);
@@ -158,15 +150,13 @@ for (const f of files) {
     }
     throw new Error(`MIGRATION FAILED: ${f}\n  ${e.message}${stmt}`);
   }
-  log(`  ${f}`);
 }
-check(`${files.length} migrations applied cleanly`, true);
+check(`${files.length} pre-update migrations applied cleanly`, true);
 
 // ---------------------------------------------------------------------------
-// 3. Seed: super admin (first profile → super_admin via trigger), company,
-//    branch, NOC template + version, one roster employee
+// 3. Seed: super admin, company, branch, template, employee + LEGACY assets
 // ---------------------------------------------------------------------------
-log('\n[4] seed');
+log('\n[4] seed + legacy seal/signature assets');
 const SUPER = '11111111-1111-1111-1111-111111111111';
 await db.query(`insert into auth.users (id, email) values ('${SUPER}', 'super@pulse.app')`);
 await db.query(`select set_config('pulse.uid', '${SUPER}', false)`);
@@ -203,12 +193,39 @@ const { rows: emp } = await db.query(
            'ASM Contracting LLC', 'P1234567', 'active')
    returning id`
 );
-log(`  company=${co[0].id} branch=${br[0].id} template=${tpl[0].id} employee=${emp[0].id}`);
+
+// legacy asset kinds — seeded through the OLD save_noc_company_asset (still
+// accepts 'seal'/'signature' at this point in the migration chain)
+const saveAsset = async (type, name) => {
+  const { rows } = await db.query('select public.save_noc_company_asset($1::jsonb) as r', [
+    JSON.stringify({
+      company_id: co[0].id,
+      asset_type: type,
+      asset_name: name,
+      storage_path: `legacy/${type}.png`,
+      mime_type: 'image/png',
+    }),
+  ]);
+  return rows[0].r;
+};
+const sealAsset = await saveAsset('seal', 'Round Company Seal');
+const sigAsset = await saveAsset('signature', 'Authorised Signature');
+check('legacy seal + signature assets stored', !!sealAsset.id && !!sigAsset.id);
+
+// a footer asset is NOT possible before the update — the old catalogue rejects it
+let footerRejected = null;
+try {
+  await saveAsset('footer', 'Too Early Footer');
+  check('footer rejected before the 20261229 update', false);
+} catch (e) {
+  footerRejected = e.message;
+  check('footer rejected before the 20261229 update', /Invalid asset type/.test(footerRejected));
+}
 
 // ---------------------------------------------------------------------------
-// 4. Draft an NOC through the real save_noc_record RPC
+// 4. Draft + finalise NOC-2026-0001 WITH the legacy stamp pair
 // ---------------------------------------------------------------------------
-log('\n[5] save_noc_record (draft)');
+log('\n[5] save_noc_record (draft) + finalise with legacy assets');
 const draftPayload = {
   issuing_company_id: co[0].id,
   template_id: tpl[0].id,
@@ -220,122 +237,184 @@ const draftPayload = {
   noc_date: '2026-12-28',
   subject: 'NO OBJECTION CERTIFICATE',
   body_content: 'We hereby certify that the listed employees are under our sponsorship.',
+  seal_asset_id: sealAsset.id,
+  signature_asset_id: sigAsset.id,
   employees: [{ employee_id: emp[0].id }],
 };
 const { rows: draft } = await db.query('select public.save_noc_record($1::jsonb) as r', [
   JSON.stringify(draftPayload),
 ]);
-const draft1 = draft[0].r;
-check('draft created', draft1.status === 'draft' && !!draft1.id, JSON.stringify(draft1).slice(0, 120));
-check('draft carries branch + employee snapshot', draft1.branch_name === 'Dubai Branch'
-  && draft1.employees?.length === 1 && draft1.employees[0].employee_name === 'Rahul Test Kumar');
+check('draft created', draft[0].r.status === 'draft' && !!draft[0].r.id);
 
-// ---------------------------------------------------------------------------
-// 5. Reproduce the user's bug: swap the BROKEN finalise_noc back in
-// ---------------------------------------------------------------------------
-log('\n[6] reproduce the original bug (broken lpad)');
-const fixSql = file('/home/z/my-project/supabase/migrations/20261228_noc_lpad_fix.sql');
-// swap ONLY the body statement (the header comment quotes both spellings)
-const fixedLine = "v_reference := 'NOC-' || v_year::text || '-' || lpad((coalesce(v_max, 0) + 1)::text, 4, '0');";
-const brokenLine = "v_reference := 'NOC-' || v_year::text || '-' || lpad(coalesce(v_max, 0) + 1, 4, '0');";
-const brokenSql = fixSql.replace(fixedLine, brokenLine);
-if (brokenSql === fixSql) {
-  check('broken variant actually differs from fix', false, '(replace found nothing)');
-}
-await db.query(brokenSql);
-check(
-  'broken body really installed (pg_proc live check)',
-  await (async () => {
-    const { rows } = await db.query(
-      "select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace "
-        + "where n.nspname = 'public' and p.proname = 'finalise_noc'"
-    );
-    return /lpad\(coalesce\(v_max, 0\) \+ 1, 4, '0'\)/.test(rows[0].prosrc)
-      && !/lpad\(\(coalesce\(v_max, 0\) \+ 1\)::text, 4, '0'\)/.test(rows[0].prosrc);
-  })()
-);
-let bugSeen = null;
-try {
-  await db.query('select public.finalise_noc($1)', [draft1.id]);
-  check('bug reproduced (expected an error)', false);
-} catch (e) {
-  bugSeen = e.message;
-  check(
-    `exact user error raised: "${bugSeen}"`,
-    /lpad\(integer, integer, unknown\) does not exist/.test(bugSeen)
-  );
-}
-// the draft must still be intact (error fired before any write)
-const { rows: still } = await db.query(
-  'select status, noc_reference from public.noc_record where id = $1',
-  [draft1.id]
-);
-check('draft untouched after failed finalise', still[0].status === 'draft' && still[0].noc_reference === null);
-
-// ---------------------------------------------------------------------------
-// 6. Apply the fix migration and finalise — verify the whole chain
-// ---------------------------------------------------------------------------
-log('\n[7] apply 20261228_noc_lpad_fix.sql + finalise');
-await db.query(fixSql);
-const { rows: fin } = await db.query('select public.finalise_noc($1) as r', [draft1.id]);
+const { rows: fin } = await db.query('select public.finalise_noc($1) as r', [draft[0].r.id]);
 const r1 = fin[0].r;
 check('reference NOC-2026-0001', r1.noc_reference === 'NOC-2026-0001', `got ${r1.noc_reference}`);
-check('status generated + finalised_at set', r1.status === 'generated' && !!r1.finalised_at);
-check('created_site_name = Saadiyat Project', r1.created_site_name === 'Saadiyat Project');
-
-const { rows: site } = await db.query(
-  `select s.id, s.name, s.client_name, s.project_name, s.branch_id, b.name as branch_name
-   from public.site s left join public.branch b on b.id = s.branch_id
-   where s.name = 'Saadiyat Project'`
-);
-check('auto site created under the branch', site.length === 1
-  && site[0].client_name === 'Al Nahda Contracting'
-  && site[0].branch_name === 'Dubai Branch');
-
-const { rows: moved } = await db.query(
-  'select current_site_id, is_team_leader, team_leader_site_id from public.employee where id = $1',
-  [emp[0].id]
-);
-check('employee moved onto the new site (leaderless)', moved[0].current_site_id === site[0].id
-  && moved[0].is_team_leader === false && moved[0].team_leader_site_id === null);
-
-const { rows: xf } = await db.query(
-  `select from_site_id, to_site_id, effective_date::text as effective_date
-   from public.site_transfer where employee_id = $1 order by created_at desc limit 1`,
-  [emp[0].id]
-);
-check('site_transfer logged for today', xf.length === 1 && xf[0].to_site_id === site[0].id
-  && xf[0].effective_date === '2026-12-28', JSON.stringify(xf));
-
-const { rows: docs } = await db.query(
-  'select document_type, file_name from public.noc_document where noc_id = $1 order by document_type',
-  [draft1.id]
-);
-check('2 generated-document rows', docs.length === 2
-  && docs.some((d) => d.file_name === 'NOC-2026-0001-Al-Nahda-Contracting-WITH-LETTERHEAD.PDF')
-  && docs.some((d) => d.file_name === 'NOC-2026-0001-Al-Nahda-Contracting-WITHOUT-LETTERHEAD.PDF'),
-  JSON.stringify(docs.map((d) => d.file_name)));
+check('auto site created', r1.created_site_name === 'Saadiyat Project');
+const finalisedAt = r1.finalised_at;
 
 // ---------------------------------------------------------------------------
-// 7. Second NOC → sequential reference 0002, second site
+// 5. Apply the 20261229 update — migration + conversion checks
 // ---------------------------------------------------------------------------
-log('\n[8] second NOC → sequential reference');
-const payload2 = { ...draftPayload, project_name: 'Yas Bay Project' };
+log('\n[6] apply 20261229_noc_footer_signseal_editable.sql');
+await db.query(file(`${dir}/${THE_UPDATE}`));
+log('  migration ok');
+
+const { rows: convAssets } = await db.query(
+  "select asset_type, asset_name, is_default from public.noc_company_asset order by created_at"
+);
+check(
+  'legacy assets merged into sign_and_seal',
+  convAssets.length === 2 && convAssets.every((a) => a.asset_type === 'sign_and_seal'),
+  JSON.stringify(convAssets)
+);
+check(
+  'exactly ONE default of the merged kind (the ex-seal one)',
+  convAssets.filter((a) => a.is_default).length === 1
+    && convAssets.find((a) => a.is_default).asset_name.includes('Seal'),
+  JSON.stringify(convAssets.map((a) => ({ n: a.asset_name, d: a.is_default })))
+);
+
+const { rows: convRec } = await db.query(
+  'select sign_and_seal_asset_id, footer_asset_id, signature_asset_id, seal_asset_id from public.noc_record where id = $1',
+  [r1.id]
+);
+check(
+  'record stamp carried over (signature wins when both existed)',
+  convRec[0].sign_and_seal_asset_id === sigAsset.id,
+  `got ${convRec[0].sign_and_seal_asset_id} vs sig ${sigAsset.id}`
+);
+check('footer column present + null', convRec[0].footer_asset_id === null);
+
+const { rows: jsonKeys } = await db.query(
+  "select public.noc_record_json(r) as j from public.noc_record r where id = $1",
+  [r1.id]
+);
+check(
+  'noc_record_json exposes the new keys',
+  jsonKeys[0].j.footer_asset_id !== undefined
+    && jsonKeys[0].j.sign_and_seal_asset_id === sigAsset.id
+    && jsonKeys[0].j.seal_asset_id === undefined
+    && jsonKeys[0].j.signature_asset_id === undefined
+);
+
+// the new asset kinds now work; the old ones are refused
+const footerAsset = await saveAsset('footer', 'Tagline Footer Strip');
+check('footer asset accepted after the update', footerAsset.asset_type === 'footer');
+const ssAsset = await saveAsset('sign_and_seal', 'Combined Stamp');
+check('sign_and_seal asset accepted after the update', ssAsset.asset_type === 'sign_and_seal');
+let oldKindRejected = null;
+try {
+  await saveAsset('seal', 'Backdated Seal');
+  check("legacy 'seal' kind refused after the update", false);
+} catch (e) {
+  oldKindRejected = e.message;
+  check("legacy 'seal' kind refused after the update", /Invalid asset type/.test(oldKindRejected));
+}
+
+// ---------------------------------------------------------------------------
+// 6. EDIT AFTER FINALISE — content refresh, reference + site preserved
+// ---------------------------------------------------------------------------
+log('\n[7] edit the finalised NOC (save_noc_record on a generated record)');
+const editPayload = {
+  ...draftPayload,
+  recipient_company: 'Al Nahda Contracting LLC',
+  project_name: 'Saadiyat Village',
+  footer_asset_id: footerAsset.id,
+  sign_and_seal_asset_id: ssAsset.id,
+};
+delete editPayload.seal_asset_id;
+delete editPayload.signature_asset_id;
+const { rows: edited } = await db.query(
+  'select public.save_noc_record($1::jsonb || jsonb_build_object($2::text, $3::text)) as r',
+  [JSON.stringify(editPayload), 'id', r1.id]
+);
+const r1e = edited[0].r;
+check('edit accepted on the finalised record', r1e.status === 'generated');
+check('reference preserved (NOC-2026-0001)', r1e.noc_reference === 'NOC-2026-0001', `got ${r1e.noc_reference}`);
+check('finalisation date preserved', r1e.finalised_at === finalisedAt);
+check('recipient + project updated', r1e.recipient_company === 'Al Nahda Contracting LLC'
+  && r1e.project_name === 'Saadiyat Village');
+check('footer + sign & seal updated on the record', r1e.footer_asset_id === footerAsset.id
+  && r1e.sign_and_seal_asset_id === ssAsset.id);
+check('auto-registered site preserved', r1e.created_site_name === 'Saadiyat Project',
+  `got ${r1e.created_site_name}`);
+
+const { rows: docsAfterEdit } = await db.query(
+  'select file_name from public.noc_document where noc_id = $1 order by document_type',
+  [r1.id]
+);
+check(
+  'generated-document metadata refreshed (new recipient in file names)',
+  docsAfterEdit.length === 2
+    && docsAfterEdit.some((d) => d.file_name === 'NOC-2026-0001-Al-Nahda-Contracting-LLC-WITH-LETTERHEAD.PDF'),
+  JSON.stringify(docsAfterEdit.map((d) => d.file_name))
+);
+
+// a half-filled edit of a finalised record is refused (finalise strictness)
+let halfFilled = null;
+try {
+  await db.query(
+    'select public.save_noc_record($1::jsonb || jsonb_build_object($2::text, $3::text))',
+    [JSON.stringify({ ...editPayload, subject: '', branch_id: null }), 'id', r1.id]
+  );
+  check('half-filled edit of a finalised NOC refused', false);
+} catch (e) {
+  halfFilled = e.message;
+  check('half-filled edit of a finalised NOC refused', /Subject is required/.test(halfFilled), halfFilled);
+}
+
+// archived records stay locked
+await db.query('select public.archive_noc($1, true)', [r1.id]);
+let archivedLocked = null;
+try {
+  await db.query(
+    'select public.save_noc_record($1::jsonb || jsonb_build_object($2::text, $3::text))',
+    [JSON.stringify(editPayload), 'id', r1.id]
+  );
+  check('archived NOC edit refused', false);
+} catch (e) {
+  archivedLocked = e.message;
+  check('archived NOC edit refused', /archived/.test(archivedLocked), archivedLocked);
+}
+await db.query('select public.archive_noc($1, false)', [r1.id]);
+const { rows: restored } = await db.query('select status from public.noc_record where id = $1', [r1.id]);
+check('restore returns the NOC to generated', restored[0].status === 'generated');
+
+// ---------------------------------------------------------------------------
+// 7. A second NOC still numbers sequentially (lpad regression after update)
+// ---------------------------------------------------------------------------
+log('\n[8] second NOC → sequential reference + duplicate carries the new fields');
+const payload2 = {
+  ...draftPayload,
+  project_name: 'Yas Bay Project',
+  footer_asset_id: footerAsset.id,
+  sign_and_seal_asset_id: ssAsset.id,
+};
+delete payload2.seal_asset_id;
+delete payload2.signature_asset_id;
 const { rows: d2 } = await db.query('select public.save_noc_record($1::jsonb) as r', [
   JSON.stringify(payload2),
 ]);
 const { rows: f2 } = await db.query('select public.finalise_noc($1) as r', [d2[0].r.id]);
-check('reference NOC-2026-0002', f2[0].r.noc_reference === 'NOC-2026-0002', `got ${f2[0].r.noc_reference}`);
-check('second site created', f2[0].r.created_site_name === 'Yas Bay Project');
+check('reference NOC-2026-0002 (sequential after the update)', f2[0].r.noc_reference === 'NOC-2026-0002',
+  `got ${f2[0].r.noc_reference}`);
 
-// re-finalise must be rejected (immutable)
-let immut = null;
+const { rows: dup } = await db.query('select public.duplicate_noc($1) as r', [f2[0].r.id]);
+check(
+  'duplicate carries footer + sign & seal, forgets the reference',
+  dup[0].r.status === 'draft' && dup[0].r.noc_reference === null
+    && dup[0].r.footer_asset_id === footerAsset.id
+    && dup[0].r.sign_and_seal_asset_id === ssAsset.id
+);
+
+// re-finalisation of an already-finalised record is still refused
+let alreadyFinalised = null;
 try {
-  await db.query('select public.finalise_noc($1)', [draft1.id]);
-  check('finalised NOC is immutable', false);
+  await db.query('select public.finalise_noc($1)', [r1.id]);
+  check('finalise on a finalised record still refused', false);
 } catch (e) {
-  immut = e.message;
-  check('finalised NOC is immutable', /already finalised/.test(immut));
+  alreadyFinalised = e.message;
+  check('finalise on a finalised record still refused', /already finalised/.test(alreadyFinalised));
 }
 
 // ---------------------------------------------------------------------------

@@ -50,7 +50,7 @@ export const EXTRA_PERMISSIONS = [
   {
     key: 'noc_branding',
     label: 'NOC Company Branding',
-    hint: 'Manage company letterheads, seals and signatures used by NOCs',
+    hint: 'Manage company letterheads, footers and sign & seals used by NOCs',
   },
 ] as const satisfies readonly { key: string; label: string; hint: string }[];
 

@@ -761,10 +761,15 @@ export interface AdminAccess {
  *  positioning — only the full-page letterhead background image differs. */
 export type NocOutputMode = 'with_letterhead' | 'without_letterhead';
 
-/** The three branding asset kinds stored per company (PRD §7). */
-export type NocAssetType = 'letterhead' | 'seal' | 'signature';
+/** The branding asset kinds stored per company (PRD §7). The old separate
+ *  "seal" + "signature" kinds are merged into ONE "sign_and_seal" stamp
+ *  (a single uploaded image), and "footer" joins "letterhead" as a
+ *  per-page artwork slot. */
+export type NocAssetType = 'letterhead' | 'footer' | 'sign_and_seal';
 
-/** draft → finalised (generated) → archived. Only DRAFTs are editable. */
+/** draft → finalised (generated) → archived. DRAFTs are editable; a
+ *  FINALISED NOC stays editable too (its reference and finalisation date
+ *  never change — only archived records are locked). */
 export type NocStatus = 'draft' | 'generated' | 'archived';
 
 /** Page layout configuration carried by every template and frozen into each
@@ -937,9 +942,12 @@ export interface NocRecord {
   body_content: string;
   closing_content: string;
   letterhead_asset_id: string | null;
-  seal_asset_id: string | null;
-  signature_asset_id: string | null;
-  /** signatory block (rendered under the signature + used by placeholders) */
+  /** footer artwork (bottom band of every soft-copy page) — null = built-in
+   *  footer bar / the letterhead artwork governs */
+  footer_asset_id: string | null;
+  /** the combined signature + seal stamp image on the closing block */
+  sign_and_seal_asset_id: string | null;
+  /** signatory block (rendered under the sign & seal stamp + used by placeholders) */
   signature_name: string | null;
   signature_phone: string | null;
   signature_email: string | null;
@@ -970,8 +978,8 @@ export interface NocRecordInput {
   body_content: string;
   closing_content?: string | null;
   letterhead_asset_id?: string | null;
-  seal_asset_id?: string | null;
-  signature_asset_id?: string | null;
+  footer_asset_id?: string | null;
+  sign_and_seal_asset_id?: string | null;
   signature_name?: string | null;
   signature_phone?: string | null;
   signature_email?: string | null;

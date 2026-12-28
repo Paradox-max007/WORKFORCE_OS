@@ -3,15 +3,15 @@
 // ============================================================================
 // PULSE Workforce OS — NOC record view page (PRD §4.4 View + §8.4 downloads)
 // ----------------------------------------------------------------------------
-// The dedicated page behind a NOC row: frozen document details, the live A4
-// preview with the with/without-letterhead switch, both PDF downloads, print,
-// duplicate (corrected copy) and archive/restore. Finalised NOCs render from
-// their immutable snapshot — nothing here can rewrite an issued document.
+// The dedicated page behind a NOC row: document details, the live A4 preview
+// with the with/without-letterhead switch, both PDF downloads, print,
+// direct editing (finalised NOCs keep their reference — only archived ones
+// are locked), duplicate (corrected copy) and archive/restore.
 // ============================================================================
 
 import {
   Archive, ArchiveRestore, ArrowLeft, BadgeCheck, Copy, Download, FileText,
-  GitBranch, Layers, Loader2, MapPin, Printer, Settings2,
+  GitBranch, Layers, Loader2, MapPin, Pencil, Printer, Settings2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -132,8 +132,8 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
             noc={noc}
             mode={mode}
             letterheadUrl={assetUrl(noc.letterhead_asset_id)}
-            sealUrl={assetUrl(noc.seal_asset_id)}
-            signatureUrl={assetUrl(noc.signature_asset_id)}
+            footerUrl={assetUrl(noc.footer_asset_id)}
+            signAndSealUrl={assetUrl(noc.sign_and_seal_asset_id)}
             className="max-w-full"
           />
         </div>
@@ -190,8 +190,8 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                 disabled={!isFinalised || busy !== null}
                 onClick={() => { void run('with', () => downloadNocPdf(noc, 'with_letterhead', {
                   letterhead: assetUrl(noc.letterhead_asset_id),
-                  seal: assetUrl(noc.seal_asset_id),
-                  signature: assetUrl(noc.signature_asset_id),
+                  footer: assetUrl(noc.footer_asset_id),
+                  signAndSeal: assetUrl(noc.sign_and_seal_asset_id),
                 }).then(() => toast.success('Soft copy (with letterhead) downloaded'))); }}
               >
                 {busy === 'with' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Download size={15} aria-hidden />}
@@ -202,8 +202,8 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                 disabled={!isFinalised || busy !== null}
                 onClick={() => { void run('without', () => downloadNocPdf(noc, 'without_letterhead', {
                   letterhead: null,
-                  seal: assetUrl(noc.seal_asset_id),
-                  signature: assetUrl(noc.signature_asset_id),
+                  footer: null,
+                  signAndSeal: assetUrl(noc.sign_and_seal_asset_id),
                 }).then(() => toast.success('Hard copy (without letterhead) downloaded'))); }}
               >
                 {busy === 'without' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Download size={15} aria-hidden />}
@@ -216,13 +216,13 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                   onClick={() => { void run('both', () => Promise.all([
                     downloadNocPdf(noc, 'with_letterhead', {
                       letterhead: assetUrl(noc.letterhead_asset_id),
-                      seal: assetUrl(noc.seal_asset_id),
-                      signature: assetUrl(noc.signature_asset_id),
+                      footer: assetUrl(noc.footer_asset_id),
+                      signAndSeal: assetUrl(noc.sign_and_seal_asset_id),
                     }),
                     downloadNocPdf(noc, 'without_letterhead', {
                       letterhead: null,
-                      seal: assetUrl(noc.seal_asset_id),
-                      signature: assetUrl(noc.signature_asset_id),
+                      footer: null,
+                      signAndSeal: assetUrl(noc.sign_and_seal_asset_id),
                     }),
                   ]).then(() => toast.success('Both versions downloaded'))); }}
                 >
@@ -232,9 +232,9 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
                   variant="outline"
                   disabled={!isFinalised || busy !== null}
                   onClick={() => { void run('print', () => printNocPdf(noc, mode, {
-                    letterhead: assetUrl(noc.letterhead_asset_id),
-                    seal: assetUrl(noc.seal_asset_id),
-                    signature: assetUrl(noc.signature_asset_id),
+                    letterhead: mode === 'with_letterhead' ? assetUrl(noc.letterhead_asset_id) : null,
+                    footer: mode === 'with_letterhead' ? assetUrl(noc.footer_asset_id) : null,
+                    signAndSeal: assetUrl(noc.sign_and_seal_asset_id),
                   })); }}
                 >
                   <Printer size={15} aria-hidden /> Print
@@ -263,9 +263,14 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
             <div className="mt-3 grid gap-2">
               {noc.status === 'draft' ? (
                 <Button onClick={() => startNocCreate({ editId: noc.id })}>
-                  <Copy size={15} aria-hidden /> Continue editing this draft
+                  <Pencil size={15} aria-hidden /> Continue editing this draft
                 </Button>
-              ) : (
+              ) : noc.status === 'generated' ? (
+                <Button onClick={() => startNocCreate({ editId: noc.id })}>
+                  <Pencil size={15} aria-hidden /> Edit this NOC
+                </Button>
+              ) : null}
+              {noc.status !== 'draft' && (
                 <Button
                   variant="secondary"
                   disabled={busy !== null}
@@ -294,7 +299,9 @@ export function NocRecordViewPage({ nocId, onBack }: { nocId: string; onBack: ()
             </div>
             {isFinalised && (
               <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
-                Finalised NOCs are immutable — editing always happens on a duplicated draft, never on the issued document.
+                {noc.status === 'archived'
+                  ? 'Archived NOCs are locked — restore the NOC to edit it again.'
+                  : `Finalised NOCs stay editable — edits re-issue the same reference (${noc.noc_reference ?? 'NOC-YYYY-NNNN'}). Prefer a fresh document? Create a corrected copy instead.`}
               </p>
             )}
           </div>

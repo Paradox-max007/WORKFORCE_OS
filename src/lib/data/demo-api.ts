@@ -147,6 +147,7 @@ import {
 } from './demo-salary';
 import { MENUS, defaultPermissionMap, legacyMenuGrants, permissionLabel, type PermissionKey } from '@/lib/menus';
 import { maskApiKey } from '@/lib/types';
+import { addOneMonthYMD } from '@/lib/camp-rent';
 import { getEmployeeSiteForDate, indexRecords } from '@/lib/site-timeline';
 import { nextNocReference, validateNoc } from '@/lib/noc';
 
@@ -1003,20 +1004,27 @@ export const demoApi = {
     }));
   },
 
-  async createCamp(name: string, location: string | null, capacity: number | null, notes: string | null): Promise<Camp> {
+  async createCamp(
+    name: string, location: string | null, capacity: number | null, notes: string | null,
+    rentDueDate: string | null = null,
+  ): Promise<Camp> {
     if (db.camps.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
       throw new Error('A camp with this name already exists');
     }
     if (capacity !== null && capacity < 0) throw new Error('Capacity cannot be negative');
     const camp: Camp = {
-      id: uid(), name, location, capacity, notes, is_active: true, created_at: nowISO(),
+      id: uid(), name, location, capacity, notes,
+      rent_due_date: rentDueDate, is_active: true, created_at: nowISO(),
     };
     db.camps.push(camp);
     saveAndEmit(['camp']);
     return camp;
   },
 
-  async updateCamp(id: string, input: { name: string; location: string | null; capacity: number | null; notes: string | null; is_active: boolean }): Promise<Camp> {
+  async updateCamp(id: string, input: {
+    name: string; location: string | null; capacity: number | null; notes: string | null;
+    is_active: boolean; rent_due_date?: string | null;
+  }): Promise<Camp> {
     if (db.camps.some((c) => c.name.toLowerCase() === input.name.toLowerCase() && c.id !== id)) {
       throw new Error('A camp with this name already exists');
     }
@@ -1026,7 +1034,23 @@ export const demoApi = {
     Object.assign(camp, {
       name: input.name, location: input.location, capacity: input.capacity,
       notes: input.notes, is_active: input.is_active,
+      ...(input.rent_due_date !== undefined ? { rent_due_date: input.rent_due_date } : {}),
     });
+    saveAndEmit(['camp']);
+    return camp;
+  },
+
+  /** Mark the camp rent PAID — rolls the due date EXACTLY one month after the
+   *  PREVIOUS due date (month-end clamped: Jan 31 → Feb 28) or takes the
+   *  manually entered `nextDueDate`. The hourly rent popup stops the moment
+   *  the new (future) due date leaves the 7-day window. */
+  async markCampRentPaid(campId: string, nextDueDate: string | null): Promise<Camp> {
+    const camp = db.camps.find((c) => c.id === campId);
+    if (!camp) throw new Error('Camp not found');
+    if (!camp.rent_due_date) {
+      throw new Error('This camp has no rent due date set — add one from Edit camp');
+    }
+    camp.rent_due_date = nextDueDate ?? addOneMonthYMD(camp.rent_due_date);
     saveAndEmit(['camp']);
     return camp;
   },
@@ -3038,6 +3062,8 @@ export const demoApi = {
       ai_model: db.siteSettings.ai_model,
       ai_api_key_masked: maskApiKey(db.siteSettings.ai_api_key),
       uniform_renewal_months: db.siteSettings.uniform_renewal_months ?? 6,
+      notif_icp_expiry_enabled: db.siteSettings.notif_icp_expiry_enabled ?? true,
+      notif_camp_rent_enabled: db.siteSettings.notif_camp_rent_enabled ?? true,
       updated_at: db.siteSettings.updated_at,
       updated_by_name: db.siteSettings.updated_by_name,
     };
@@ -3124,6 +3150,13 @@ export const demoApi = {
         throw new Error('Uniform renewal duration must be between 1 and 60 months');
       }
       next.uniform_renewal_months = months;
+    }
+    // popup alert switches — each patches independently (20261231)
+    if (input.notif_icp_expiry_enabled !== undefined) {
+      next.notif_icp_expiry_enabled = input.notif_icp_expiry_enabled;
+    }
+    if (input.notif_camp_rent_enabled !== undefined) {
+      next.notif_camp_rent_enabled = input.notif_camp_rent_enabled;
     }
 
     db.siteSettings = {

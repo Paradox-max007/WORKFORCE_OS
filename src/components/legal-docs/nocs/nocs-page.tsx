@@ -29,6 +29,7 @@ const NOC_TABS = [
 export function NocsPage() {
   const nocTab = useAppStore((s) => s.nocTab);
   const setNocTab = useAppStore((s) => s.setNocTab);
+  const startNocCreate = useAppStore((s) => s.startNocCreate);
   const nocViewingId = useAppStore((s) => s.nocViewingId);
   const closeNocRecord = useAppStore((s) => s.closeNocRecord);
 
@@ -49,7 +50,10 @@ export function NocsPage() {
         </div>
       )}
 
-      {/* inner tabs (hidden while a record's view page is open) */}
+      {/* inner tabs (hidden while a record's view page is open). The Create
+          tab ALWAYS enters through startNocCreate() — the same reset the
+          dashboard's "Create NOC" button uses — so a previously edited /
+          finalised NOC never lingers on the form (no page reload needed). */}
       {!nocViewingId && (
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card/95 p-1.5 shadow-sm">
           {NOC_TABS.map((tab) => {
@@ -59,7 +63,7 @@ export function NocsPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setNocTab(tab.id)}
+                onClick={() => (tab.id === 'create' ? startNocCreate() : setNocTab(tab.id))}
                 className={cn(
                   'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors',
                   active ? 'bg-brand text-white shadow-sm' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',

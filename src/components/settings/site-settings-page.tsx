@@ -21,7 +21,7 @@
 // ============================================================================
 
 import {
-  Bot, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, RefreshCw, Save, Shirt, ShieldCheck,
+  Bot, Bell, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, RefreshCw, Save, Shirt, ShieldCheck,
   Sun, Moon, XCircle, Eye, Upload, Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -277,6 +277,24 @@ export function SiteSettingsPage() {
       toast.error(e instanceof Error ? e.message : 'Could not save the renewal duration');
     } finally {
       setSavingRenewal(false);
+    }
+  };
+
+  /** flip one popup switch — saved immediately, patches ONLY that switch
+   *  (the two popups are fully independent, as are their snooze states) */
+  const toggleNotif = async (
+    key: 'notif_icp_expiry_enabled' | 'notif_camp_rent_enabled',
+    value: boolean,
+  ) => {
+    try {
+      await updateSettings({ [key]: value });
+      toast.success(value ? 'Popup reminders ON' : 'Popup reminders OFF', {
+        description: value
+          ? 'The hourly popup returns for every admin with access.'
+          : 'The hourly popup is silenced for every admin. Existing records are untouched — only the reminder is off.',
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the switch');
     }
   };
 
@@ -538,6 +556,50 @@ export function SiteSettingsPage() {
                   {savingRenewal ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
                   Save renewal duration
                 </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ---- Notifications (popup switches) ---- */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Bell size={16} className="text-brand" /> Notifications
+              </CardTitle>
+              <CardDescription>
+                Every popup reminder has its OWN switch — turning one off never affects the others.
+                Each reminder flashes hourly until it is resolved, and every admin with the matching
+                menu access sees it on any page.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-border/60 bg-muted/20 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">ICP expiry reminders</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    The hourly popup for ICP tracking records that are expired or inside the 5-day
+                    alert window (Legal / Documentation).
+                  </p>
+                </div>
+                <Switch
+                  checked={settings.notif_icp_expiry_enabled}
+                  onCheckedChange={(v) => { void toggleNotif('notif_icp_expiry_enabled', v); }}
+                  aria-label="Toggle ICP expiry reminders"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-border/60 bg-muted/20 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Camp rent reminders</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    The hourly popup for camp rent due dates — starts one week before the due date
+                    (≤ 3 days shows red) and repeats until the rent is marked paid on the Camps page.
+                  </p>
+                </div>
+                <Switch
+                  checked={settings.notif_camp_rent_enabled}
+                  onCheckedChange={(v) => { void toggleNotif('notif_camp_rent_enabled', v); }}
+                  aria-label="Toggle camp rent reminders"
+                />
               </div>
             </CardContent>
           </Card>

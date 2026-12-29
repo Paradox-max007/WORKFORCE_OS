@@ -22,6 +22,7 @@ import { EmployeePage } from '@/components/employees/employee-page';
 import { AppHeader } from '@/components/layout/app-header';
 import { AppSidebar } from '@/components/layout/app-sidebar';
 import { IcpGlobalAlert } from '@/components/legal-docs/icp/icp-global-alert';
+import { CampRentGlobalAlert } from '@/components/camps/camp-rent-alert';
 import { LegalDocsPage } from '@/components/legal-docs/legal-docs-page';
 import { MedicineRegistryPage } from '@/components/medicine/medicine-registry-page';
 import { BranchesPage } from '@/components/branches/branches-page';
@@ -244,6 +245,9 @@ export default function Home() {
       {/* universal ICP expiry alert — flashes hourly on ANY page for accounts
           with ICP Expiry access (see icp-global-alert.tsx) */}
       <IcpGlobalAlert />
+      {/* universal camp rent due alert — its own hourly rhythm, snooze state
+          and Site Settings toggle; it never interferes with the ICP alert */}
+      <CampRentGlobalAlert />
     </>
   );
 }

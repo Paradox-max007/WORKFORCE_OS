@@ -72,6 +72,7 @@ const Section = ({ icon, title, sub, children }: {
 export function NocCreatePage() {
   const version = useRealtimeVersion(['noc_template', 'noc_company_asset']);
   const setNocTab = useAppStore((s) => s.setNocTab);
+  const startNocCreate = useAppStore((s) => s.startNocCreate);
   const editingDraftId = useAppStore((s) => s.nocEditingDraftId);
   const duplicateFromId = useAppStore((s) => s.nocDuplicateFromId);
   const openNocRecord = useAppStore((s) => s.openNocRecord);
@@ -421,12 +422,31 @@ export function NocCreatePage() {
     setSaving(true);
     try {
       const input = buildInput();
+
+      // editing an ALREADY-FINALISED NOC — "Finalise NOC" = save the re-issue
+      // of the SAME reference, then clear the form so the next NOC can be
+      // created right away (no page reload needed)
+      if (editStatus === 'generated') {
+        const rec = draftIdRef.current
+          ? await dataApi.updateNocDraft(draftIdRef.current, input)
+          : await dataApi.createNocDraft(input);
+        toast.success(`Changes saved — ${rec.noc_reference} re-issued`, {
+          description: 'This form is cleared and ready for the next NOC.',
+          action: { label: 'Open NOC', onClick: () => openNocRecord(rec.id) },
+        });
+        startNocCreate();
+        return;
+      }
+
       // ensure a draft exists first (first-ever finalise straight from a blank form)
       const id = draftIdRef.current
         ? await dataApi.updateNocDraft(draftIdRef.current, input).then((r) => r.id)
         : await dataApi.createNocDraft(input).then((r) => r.id);
       const rec = await dataApi.finaliseNoc(id, input);
-      toast.success(`NOC finalised — ${rec.noc_reference}`);
+      toast.success(`NOC finalised — ${rec.noc_reference}`, {
+        description: 'This form is cleared and ready for the next NOC.',
+        action: { label: 'Open NOC', onClick: () => openNocRecord(rec.id) },
+      });
       // the project auto-registered as a new site → tell the issuer what happened
       if (rec.created_site_name) {
         const moved = rec.employees.filter((e) => e.employee_id).length;
@@ -436,8 +456,9 @@ export function NocCreatePage() {
           { duration: 7000 },
         );
       }
-      draftIdRef.current = null;
-      openNocRecord(rec.id);
+      // reset to a BLANK form (clears the editing payload in the store too —
+      // the "Create NOC" tab and dashboard button both give a fresh form)
+      startNocCreate();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Finalisation failed');
     } finally {
@@ -481,11 +502,11 @@ export function NocCreatePage() {
             {saving ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Save size={15} aria-hidden />}
             {editStatus === 'generated' ? 'Save changes' : 'Save as Draft'}
           </Button>
-          {editStatus !== 'generated' && (
-            <Button disabled={saving || !canFinalise} onClick={() => setFinaliseOpen(true)}>
-              <BadgeCheck size={15} aria-hidden /> Finalise NOC
-            </Button>
-          )}
+          {/* Finalise sits NEXT TO Save in EVERY state — saving only drafts it,
+              Finalise saves + issues and clears the form for the next NOC */}
+          <Button disabled={saving || !canFinalise} onClick={() => setFinaliseOpen(true)}>
+            <BadgeCheck size={15} aria-hidden /> Finalise NOC
+          </Button>
         </div>
       </div>
 
@@ -810,21 +831,33 @@ export function NocCreatePage() {
       <AlertDialog open={finaliseOpen} onOpenChange={setFinaliseOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Finalise this NOC?</AlertDialogTitle>
+            <AlertDialogTitle>{editStatus === 'generated' ? `Re-issue ${editReference}?` : 'Finalise this NOC?'}</AlertDialogTitle>
             <AlertDialogDescription>
-              {selected.length} employee{selected.length === 1 ? '' : 's'} · {recipient || 'recipient'} ·{' '}
-              {project || 'project'} · {branches.find((b) => b.id === branchId)?.name ?? 'no branch'}. On
-              finalisation the template content, employee details and branding are frozen as snapshots
-              and a unique NOC-YYYY-NNNN reference is assigned. The issued NOC stays editable —
-              later edits re-issue the SAME reference.
-              {!knownSite && project.trim() && ' If the project is not an existing site yet, it is registered as a new site under the selected branch with the listed employees as its team — set the team leader later from Sites.'}
+              {editStatus === 'generated' ? (
+                <>
+                  {selected.length} employee{selected.length === 1 ? '' : 's'} · {recipient || 'recipient'} ·{' '}
+                  {project || 'project'} · {branches.find((b) => b.id === branchId)?.name ?? 'no branch'}. Confirming
+                  saves your changes and re-issues the SAME reference ({editReference}) with refreshed documents.
+                  The form then clears so you can create the next NOC straight away.
+                </>
+              ) : (
+                <>
+                  {selected.length} employee{selected.length === 1 ? '' : 's'} · {recipient || 'recipient'} ·{' '}
+                  {project || 'project'} · {branches.find((b) => b.id === branchId)?.name ?? 'no branch'}. On
+                  finalisation the template content, employee details and branding are frozen as snapshots
+                  and a unique NOC-YYYY-NNNN reference is assigned. The issued NOC stays editable —
+                  later edits re-issue the SAME reference. The form then clears so you can create the
+                  next NOC straight away.
+                  {!knownSite && project.trim() && ' If the project is not an existing site yet, it is registered as a new site under the selected branch with the listed employees as its team — set the team leader later from Sites.'}
+                </>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep editing</AlertDialogCancel>
             <AlertDialogAction onClick={() => { void finalise(); }} disabled={saving}>
               {saving ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <BadgeCheck size={14} aria-hidden />}
-              Finalise
+              {editStatus === 'generated' ? 'Re-issue & finish' : 'Finalise'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

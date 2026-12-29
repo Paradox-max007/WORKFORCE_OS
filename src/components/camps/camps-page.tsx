@@ -22,8 +22,8 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeft, ArrowLeftRight, BedDouble, Eye, Loader2, MapPin, Pencil, Plus,
-  Power, PowerOff, Search, Tent, Trash2, TriangleAlert, UserMinus, Users, X,
+  ArrowLeft, ArrowLeftRight, Banknote, BedDouble, CalendarClock, Eye, Loader2, MapPin,
+  Pencil, Plus, Power, PowerOff, Search, Tent, Trash2, TriangleAlert, UserMinus, Users, X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -56,6 +56,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { dataApi } from '@/lib/data';
 import { fmtDate, initials } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import {
+  addOneMonthYMD, campRentDaysLeft, isValidYMD, rentAlertEligible, rentTier,
+} from '@/lib/camp-rent';
 import type { CampWithCount, EmployeeVM } from '@/lib/types';
 import { useRealtimeVersion } from '@/store/realtime';
 
@@ -78,6 +81,34 @@ const parseCapacity = (raw: string): number | null => {
   const n = Number(t);
   if (Number.isNaN(n) || n < 0) return null; // invalid text is guarded by the caller
   return Math.max(0, Math.floor(n));
+};
+
+/** date-input string → yyyy-mm-dd, or null when blank/invalid. */
+const parseDueDate = (raw: string): string | null => {
+  const t = raw.trim();
+  if (t === '') return null;
+  return isValidYMD(t) ? t : null;
+};
+
+const isDueDateInvalid = (raw: string): boolean => {
+  const t = raw.trim();
+  return t !== '' && !isValidYMD(t);
+};
+
+/** styling for the three rent tiers the user asked for — ≤ 3 days red,
+ *  ≤ 7 days orange, otherwise green (none = no due date set). */
+const RENT_TIER_STYLES: Record<ReturnType<typeof rentTier>, string> = {
+  red: 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400',
+  orange: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+  green: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+  none: 'border-border bg-muted/40 text-muted-foreground',
+};
+
+/** human label for the days-to-due chip */
+const rentDaysLabel = (daysLeft: number): string => {
+  if (daysLeft < 0) return `overdue ${-daysLeft}d`;
+  if (daysLeft === 0) return 'due today';
+  return `in ${daysLeft}d`;
 };
 
 const isCapacityInvalid = (raw: string): boolean => {
@@ -107,6 +138,7 @@ export function CampsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<CampWithCount | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CampWithCount | null>(null);
+  const [rentTarget, setRentTarget] = useState<CampWithCount | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
 
   // ---- data loading (re-fetches whenever camps or employees change) --------
@@ -143,6 +175,11 @@ export function CampsPage() {
   const housedCount = useMemo(
     () => (employees ?? []).filter((e) => e.camp_id !== null && e.status === 'active').length,
     [employees],
+  );
+  /** ACTIVE camps whose rent is inside the 7-day popup window (or overdue) */
+  const rentDueSoonCount = useMemo(
+    () => activeCamps.filter((c) => rentAlertEligible(campRentDaysLeft(c.rent_due_date))).length,
+    [activeCamps],
   );
   const loading = camps === null;
 
@@ -188,6 +225,7 @@ export function CampsPage() {
         location: camp.location,
         capacity: camp.capacity,
         notes: camp.notes,
+        rent_due_date: camp.rent_due_date,
         is_active: !camp.is_active,
       });
       if (camp.is_active) {
@@ -279,6 +317,7 @@ export function CampsPage() {
               onEdit={openEdit}
               onDelete={setDeleteTarget}
               onViewResidents={openResidents}
+              onMarkRentPaid={setRentTarget}
             />
           ))}
         </AnimatePresence>
@@ -328,7 +367,7 @@ export function CampsPage() {
               />
 
               {/* ---- summary chips ---- */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sm:gap-4">
                 <StatChip
                   icon={<Tent size={17} />}
                   label="Total Camps"
@@ -351,6 +390,14 @@ export function CampsPage() {
                   value={housedCount}
                   tone="amber"
                   index={2}
+                  loading={loading}
+                />
+                <StatChip
+                  icon={<Banknote size={17} />}
+                  label="Rent due ≤ 7 days"
+                  value={rentDueSoonCount}
+                  tone={rentDueSoonCount > 0 ? 'rose' : 'emerald'}
+                  index={3}
                   loading={loading}
                 />
               </div>
@@ -413,6 +460,9 @@ export function CampsPage() {
       {/* ---- Create / Edit camp dialog ---- */}
       <CampFormDialog open={formOpen} onOpenChange={setFormOpen} editing={editTarget} />
 
+      {/* ---- Mark rent paid dialog ---- */}
+      <MarkRentPaidDialog camp={rentTarget} onOpenChange={(o) => { if (!o) setRentTarget(null); }} />
+
       {/* ---- Delete confirmation ---- */}
       <AlertDialog
         open={!!deleteTarget}
@@ -466,7 +516,7 @@ function StatChip({
   icon: ReactNode;
   label: string;
   value: number;
-  tone: 'brand' | 'emerald' | 'amber';
+  tone: 'brand' | 'emerald' | 'amber' | 'rose';
   index: number;
   loading: boolean;
 }) {
@@ -474,6 +524,7 @@ function StatChip({
     brand: 'bg-brand/10 text-brand',
     emerald: 'bg-emerald-500/10 text-emerald-500',
     amber: 'bg-amber-500/10 text-amber-500',
+    rose: 'bg-rose-500/10 text-rose-500',
   };
   return (
     <motion.div
@@ -501,7 +552,7 @@ function StatChip({
 // Camp card (grid tile)
 // ---------------------------------------------------------------------------
 function CampCard({
-  camp, index, busy, onToggle, onEdit, onDelete, onViewResidents,
+  camp, index, busy, onToggle, onEdit, onDelete, onViewResidents, onMarkRentPaid,
 }: {
   camp: CampWithCount;
   index: number;
@@ -510,7 +561,10 @@ function CampCard({
   onEdit: (camp: CampWithCount) => void;
   onDelete: (camp: CampWithCount) => void;
   onViewResidents: (camp: CampWithCount) => void;
+  onMarkRentPaid: (camp: CampWithCount) => void;
 }) {
+  const rentDays = campRentDaysLeft(camp.rent_due_date);
+  const tier = rentTier(rentDays);
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
@@ -601,6 +655,33 @@ function CampCard({
             ? `${camp.capacity} ${camp.capacity === 1 ? 'bed' : 'beds'}`
             : 'No limit'}
         </p>
+        {/* rent due date — ≤ 3 days red, ≤ 7 days orange, otherwise green */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+              RENT_TIER_STYLES[tier],
+            )}
+            title={camp.rent_due_date
+              ? `Rent due ${fmtDate(camp.rent_due_date, 'dd MMM yyyy')}`
+              : 'No rent due date set — add one from Edit camp'}
+          >
+            <Banknote size={11} />
+            {camp.rent_due_date
+              ? <>Rent due {fmtDate(camp.rent_due_date, 'dd MMM')} · {rentDaysLabel(rentDays ?? 0)}</>
+              : 'No rent due date'}
+          </span>
+          {camp.rent_due_date && (
+            <button
+              type="button"
+              onClick={() => onMarkRentPaid(camp)}
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/20 dark:text-emerald-400"
+              title="Mark this month's rent as paid and set the next due date"
+            >
+              <CalendarClock size={11} /> Mark paid
+            </button>
+          )}
+        </div>
       </div>
 
       {/* notes (truncated to 2 lines) */}
@@ -636,6 +717,121 @@ function CampCard({
 }
 
 // ---------------------------------------------------------------------------
+// Mark rent paid dialog — rolls the camp's rent due date EXACTLY one month
+// after the PREVIOUS due date (prefilled, editable — accept a manual date),
+// which also stops the hourly rent popup for this camp.
+// ---------------------------------------------------------------------------
+function MarkRentPaidDialog({
+  camp, onOpenChange,
+}: {
+  camp: CampWithCount | null;
+  onOpenChange: (open: boolean) => void;
+}) {
+  // prefilled = previous due date + exactly one month (month-end clamped)
+  const [nextDue, setNextDue] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (camp) {
+      setNextDue(camp.rent_due_date ? addOneMonthYMD(camp.rent_due_date) : '');
+      setBusy(false);
+    }
+  }, [camp]);
+
+  const trimmed = nextDue.trim();
+  const invalid = trimmed !== '' && !isValidYMD(trimmed);
+  const currentDays = campRentDaysLeft(camp?.rent_due_date ?? null);
+
+  const confirm = async () => {
+    if (!camp || busy || invalid) return;
+    setBusy(true);
+    try {
+      const updated = await dataApi.markCampRentPaid(
+        camp.id,
+        trimmed === '' ? null : trimmed,   // empty = let the server roll +1 month
+      );
+      toast.success('Rent marked paid', {
+        description: `Next rent for "${camp.name}" is due ${fmtDate(updated.rent_due_date, 'dd MMM yyyy')}.`,
+      });
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to mark the rent paid');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={!!camp} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Banknote className="size-5 text-emerald-500" /> Mark rent paid
+          </DialogTitle>
+          <DialogDescription>
+            {camp && camp.rent_due_date
+              ? `"${camp.name}" — rent due ${fmtDate(camp.rent_due_date, 'dd MMM yyyy')}`
+              : `"${camp?.name ?? ''}"`}
+            {currentDays !== null && camp?.rent_due_date && (
+              <span
+                className={cn(
+                  'ml-2 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                  RENT_TIER_STYLES[rentTier(currentDays)],
+                )}
+              >
+                {rentDaysLabel(currentDays)}
+              </span>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="camp-next-rent">Next rent due date</Label>
+            <Input
+              id="camp-next-rent"
+              type="date"
+              value={nextDue}
+              onChange={(e) => setNextDue(e.target.value)}
+              className="h-11"
+            />
+            {invalid ? (
+              <p className="text-xs text-rose-500">Enter a valid date.</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Prefilled exactly one month after the previous due date — change it if you pay on a
+                different schedule. The rent reminder stops as soon as the new date is more than a
+                week out.
+              </p>
+            )}
+          </div>
+          <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-3">
+            <p className="text-xs leading-relaxed text-emerald-700 dark:text-emerald-400">
+              Marking paid sets the next due date — the hourly rent reminder for this camp stops
+              immediately and returns one week before the new date.
+            </p>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            onClick={confirm}
+            disabled={busy || invalid || !camp?.rent_due_date}
+            className="bg-emerald-600 font-semibold text-white hover:bg-emerald-600/90"
+          >
+            {busy ? <Loader2 size={16} className="animate-spin" /> : <CalendarClock size={16} />}
+            Mark paid &amp; set next date
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Create / Edit camp dialog
 // ---------------------------------------------------------------------------
 function CampFormDialog({
@@ -649,6 +845,7 @@ function CampFormDialog({
   const [location, setLocation] = useState('');
   const [capacity, setCapacity] = useState('');
   const [notes, setNotes] = useState('');
+  const [rentDue, setRentDue] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Reset the form every time the dialog opens
@@ -658,6 +855,7 @@ function CampFormDialog({
       setLocation(editing?.location ?? '');
       setCapacity(editing?.capacity !== null && editing?.capacity !== undefined ? String(editing.capacity) : '');
       setNotes(editing?.notes ?? '');
+      setRentDue(editing?.rent_due_date ?? '');
       setBusy(false);
     }
   }, [open, editing]);
@@ -665,16 +863,19 @@ function CampFormDialog({
   const trimmedName = name.trim();
   const capInvalid = isCapacityInvalid(capacity);
   const cap = parseCapacity(capacity);
+  const dueInvalid = isDueDateInvalid(rentDue);
+  const due = parseDueDate(rentDue);
 
   const unchanged =
     !!editing &&
     trimmedName === editing.name &&
     location.trim() === (editing.location ?? '') &&
     capacity.trim() === (editing.capacity === null ? '' : String(editing.capacity)) &&
-    notes.trim() === (editing.notes ?? '');
+    notes.trim() === (editing.notes ?? '') &&
+    (due ?? '') === (editing.rent_due_date ?? '');
 
   const submit = async () => {
-    if (!trimmedName || busy || unchanged || capInvalid) return;
+    if (!trimmedName || busy || unchanged || capInvalid || dueInvalid) return;
     setBusy(true);
     try {
       if (editing) {
@@ -683,6 +884,7 @@ function CampFormDialog({
           location: nullify(location),
           capacity: cap,
           notes: nullify(notes),
+          rent_due_date: due,
           is_active: editing.is_active,
         });
         toast.success('Camp updated', {
@@ -694,6 +896,7 @@ function CampFormDialog({
           nullify(location),
           cap,
           nullify(notes),
+          due,
         );
         toast.success('Camp created', {
           description: `"${created.name}" has been added. You can now house employees in it.`,
@@ -774,6 +977,24 @@ function CampFormDialog({
             </div>
           </div>
           <div className="space-y-2">
+            <Label htmlFor="camp-rent-due">Rent due date</Label>
+            <Input
+              id="camp-rent-due"
+              type="date"
+              value={rentDue}
+              onChange={(e) => setRentDue(e.target.value)}
+              className="h-11"
+            />
+            {dueInvalid ? (
+              <p className="text-xs text-rose-500">Enter a valid date.</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Optional — the rent reminder starts one week before this date. Marking the rent paid
+                rolls it one month on automatically.
+              </p>
+            )}
+          </div>
+          <div className="space-y-2">
             <Label htmlFor="camp-notes">Notes</Label>
             <Textarea
               id="camp-notes"
@@ -792,7 +1013,7 @@ function CampFormDialog({
           </Button>
           <Button
             onClick={submit}
-            disabled={!trimmedName || busy || unchanged || capInvalid}
+            disabled={!trimmedName || busy || unchanged || capInvalid || dueInvalid}
             className="brand-gradient font-semibold text-white shadow-lg shadow-[var(--glow)] transition-transform active:scale-[0.98]"
           >
             {busy ? <Loader2 size={16} className="animate-spin" /> : editing ? <Pencil size={16} /> : <Plus size={16} />}

@@ -80,6 +80,8 @@ create table if not exists public.camp (
   location    text,
   capacity    int check (capacity is null or capacity >= 0),
   notes       text,
+  -- next rent due date — colours the Camps page chip + hourly popup (20261231)
+  rent_due_date date,
   is_active   boolean not null default true,
   created_at  timestamptz not null default now()
 );
@@ -825,7 +827,8 @@ end; $$;
 -- ============================================================================
 
 create or replace function public.create_camp(
-  p_name text, p_location text default null, p_capacity int default null, p_notes text default null
+  p_name text, p_location text default null, p_capacity int default null,
+  p_notes text default null, p_rent_due_date date default null
 )
 returns public.camp language plpgsql
 security definer set search_path = public
@@ -837,16 +840,18 @@ begin
     raise exception 'A camp with this name already exists';
   end if;
   if p_capacity is not null and p_capacity < 0 then raise exception 'Capacity cannot be negative'; end if;
-  insert into public.camp (name, location, capacity, notes)
-  values (p_name, nullif(p_location,''), p_capacity, nullif(p_notes,''))
+  insert into public.camp (name, location, capacity, notes, rent_due_date)
+  values (p_name, nullif(p_location,''), p_capacity, nullif(p_notes,''), p_rent_due_date)
   returning * into result;
   return result;
 end; $$;
 
 -- Update a camp. Deactivating keeps assignments (unlike sites) — camps are
 -- living quarters; an inactive camp just stops accepting new assignments.
+-- p_rent_due_date is the INTENDED value: a date sets it, null clears it.
 create or replace function public.update_camp(
-  p_id uuid, p_name text, p_location text, p_capacity int, p_notes text, p_is_active boolean
+  p_id uuid, p_name text, p_location text, p_capacity int, p_notes text,
+  p_is_active boolean, p_rent_due_date date default null
 )
 returns public.camp language plpgsql
 security definer set search_path = public
@@ -860,10 +865,40 @@ begin
   if p_capacity is not null and p_capacity < 0 then raise exception 'Capacity cannot be negative'; end if;
   update public.camp set
     name = p_name, location = nullif(p_location,''), capacity = p_capacity,
-    notes = nullif(p_notes,''), is_active = p_is_active
+    notes = nullif(p_notes,''), is_active = p_is_active, rent_due_date = p_rent_due_date
   where id = p_id returning * into result;
   if result.id is null then raise exception 'Camp not found'; end if;
   return result;
+end; $$;
+
+-- Mark the camp rent PAID — rolls the due date EXACTLY one month after the
+-- PREVIOUS due date (month-end clamped: Jan 31 → Feb 28), or takes a manually
+-- entered date. The hourly rent popup keeps repeating until this happens
+-- (20261231).
+create or replace function public.mark_camp_rent_paid(
+  p_id uuid,
+  p_next_due_date date default null   -- null = previous due date + 1 month
+)
+returns public.camp language plpgsql
+security definer set search_path = public
+as $$
+declare
+  c public.camp;
+  v_next date;
+begin
+  if not public.has_menu_permission('camps') then raise exception 'Access denied'; end if;
+  select * into c from public.camp where id = p_id;
+  if c.id is null then raise exception 'Camp not found'; end if;
+  if c.rent_due_date is null then
+    raise exception 'This camp has no rent due date set — add one from Edit camp';
+  end if;
+  if p_next_due_date is null then
+    v_next := (c.rent_due_date + interval '1 month')::date;
+  else
+    v_next := p_next_due_date;
+  end if;
+  update public.camp set rent_due_date = v_next where id = p_id returning * into c;
+  return c;
 end; $$;
 
 -- Delete a camp (employees fall back to "no camp"; they are never deleted)
@@ -2412,6 +2447,9 @@ create table if not exists public.site_settings (
   ai_api_key   text not null default '',
   -- how many MONTHS a uniform / material issue lasts before renewal
   uniform_renewal_months int not null default 6 check (uniform_renewal_months between 1 and 60),
+  -- popup alert switches (20261231) — ICP expiry + camp rent are independent
+  notif_icp_expiry_enabled boolean not null default true,
+  notif_camp_rent_enabled boolean not null default true,
   updated_at   timestamptz,
   updated_by   uuid
 );

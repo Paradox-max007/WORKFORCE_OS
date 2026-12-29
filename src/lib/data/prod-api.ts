@@ -654,18 +654,38 @@ export const prodApi = {
     }));
   },
 
-  async createCamp(name: string, location: string | null, capacity: number | null, notes: string | null): Promise<Camp> {
+  async createCamp(
+    name: string, location: string | null, capacity: number | null, notes: string | null,
+    rentDueDate: string | null = null,
+  ): Promise<Camp> {
     const { data, error } = await sb().rpc('create_camp', {
       p_name: name, p_location: location, p_capacity: capacity, p_notes: notes,
+      p_rent_due_date: rentDueDate,
     });
     assertOk(error);
     return data as unknown as Camp;
   },
 
-  async updateCamp(id: string, input: { name: string; location: string | null; capacity: number | null; notes: string | null; is_active: boolean }): Promise<Camp> {
+  async updateCamp(id: string, input: {
+    name: string; location: string | null; capacity: number | null; notes: string | null;
+    is_active: boolean; rent_due_date?: string | null;
+  }): Promise<Camp> {
     const { data, error } = await sb().rpc('update_camp', {
       p_id: id, p_name: input.name, p_location: input.location,
       p_capacity: input.capacity, p_notes: input.notes, p_is_active: input.is_active,
+      // undefined = leave the stored due date untouched (SQL default)
+      p_rent_due_date: input.rent_due_date ?? null,
+    });
+    assertOk(error);
+    return data as unknown as Camp;
+  },
+
+  /** Mark the camp rent PAID — the server rolls the due date EXACTLY one
+   *  month after the previous due date when `nextDueDate` is null, or takes
+   *  the manually entered date (mark_camp_rent_paid RPC, 20261231). */
+  async markCampRentPaid(campId: string, nextDueDate: string | null): Promise<Camp> {
+    const { data, error } = await sb().rpc('mark_camp_rent_paid', {
+      p_id: campId, p_next_due_date: nextDueDate,
     });
     assertOk(error);
     return data as unknown as Camp;
@@ -1660,6 +1680,12 @@ export const prodApi = {
         ai_model: (row.ai_model as string) || DEFAULT_SITE_SETTINGS.ai_model,
         ai_api_key_masked: (row.ai_api_key_masked as string) ?? '',
         uniform_renewal_months: Number(row.uniform_renewal_months ?? DEFAULT_SITE_SETTINGS.uniform_renewal_months),
+        notif_icp_expiry_enabled: row.notif_icp_expiry_enabled === undefined
+          ? DEFAULT_SITE_SETTINGS.notif_icp_expiry_enabled
+          : Boolean(row.notif_icp_expiry_enabled),
+        notif_camp_rent_enabled: row.notif_camp_rent_enabled === undefined
+          ? DEFAULT_SITE_SETTINGS.notif_camp_rent_enabled
+          : Boolean(row.notif_camp_rent_enabled),
         updated_at: (row.updated_at as string | null) ?? null,
         updated_by_name: (row.updated_by_name as string | null) ?? null,
       };
@@ -1683,6 +1709,8 @@ export const prodApi = {
       // null = keep the stored key, '' = clear it
       p_ai_api_key: input.ai_api_key ?? null,
       p_uniform_renewal_months: input.uniform_renewal_months ?? null,
+      p_notif_icp_expiry_enabled: input.notif_icp_expiry_enabled ?? null,
+      p_notif_camp_rent_enabled: input.notif_camp_rent_enabled ?? null,
     });
     assertOk(error);
     const row = (data ?? {}) as Record<string, unknown>;
@@ -1697,6 +1725,12 @@ export const prodApi = {
       ai_model: (row.ai_model as string) || DEFAULT_SITE_SETTINGS.ai_model,
       ai_api_key_masked: (row.ai_api_key_masked as string) ?? '',
       uniform_renewal_months: Number(row.uniform_renewal_months ?? DEFAULT_SITE_SETTINGS.uniform_renewal_months),
+      notif_icp_expiry_enabled: row.notif_icp_expiry_enabled === undefined
+        ? DEFAULT_SITE_SETTINGS.notif_icp_expiry_enabled
+        : Boolean(row.notif_icp_expiry_enabled),
+      notif_camp_rent_enabled: row.notif_camp_rent_enabled === undefined
+        ? DEFAULT_SITE_SETTINGS.notif_camp_rent_enabled
+        : Boolean(row.notif_camp_rent_enabled),
       updated_at: (row.updated_at as string | null) ?? null,
       updated_by_name: (row.updated_by_name as string | null) ?? null,
     };

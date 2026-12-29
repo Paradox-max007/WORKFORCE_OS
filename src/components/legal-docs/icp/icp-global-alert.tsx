@@ -20,6 +20,7 @@ import { dataApi } from '@/lib/data';
 import { menuAllows } from '@/lib/menus';
 import { useAppStore } from '@/store/app-store';
 import { useAuthStore } from '@/store/auth-store';
+import { useSettingsStore } from '@/store/settings-store';
 import type { IcpTrackingRecord } from '@/lib/types';
 import { IcpExpiryAlertModal } from './icp-expiry-alert-modal';
 
@@ -31,6 +32,9 @@ export function IcpGlobalAlert() {
   const perms = useAuthStore((s) => s.menuPermissions);
   // same gate as the sidebar: super admins always, others via permission rows
   const allowed = !!user && (user.role === 'super_admin' || menuAllows(perms, 'icp_expiry'));
+  // org-wide switch (Site Settings → Notifications) — default ON. Separate
+  // from the camp-rent switch: turning one off never touches the other.
+  const enabled = useSettingsStore((s) => s.settings.notif_icp_expiry_enabled) !== false;
   const [records, setRecords] = useState<IcpTrackingRecord[] | null>(null);
 
   // eligible records — loaded on mount + refreshed every 5 minutes. A record
@@ -38,7 +42,7 @@ export function IcpGlobalAlert() {
   // (while not allowed the component renders nothing, so there is nothing
   //  to clear — becoming allowed again always starts with a fresh load)
   useEffect(() => {
-    if (!allowed) return;
+    if (!allowed || !enabled) return;
     let cancelled = false;
     const load = () => {
       dataApi.listIcpRecords()
@@ -48,7 +52,7 @@ export function IcpGlobalAlert() {
     load();
     const iv = setInterval(load, RELOAD_MS);
     return () => { cancelled = true; clearInterval(iv); };
-  }, [allowed]);
+  }, [allowed, enabled]);
 
   // hourly notification engine tick (idempotent per record × recipient × hour
   // — the cycle-key log keeps it safe no matter which page is open)
@@ -60,7 +64,7 @@ export function IcpGlobalAlert() {
     return () => clearInterval(iv);
   }, [allowed]);
 
-  if (!allowed || records === null) return null;
+  if (!allowed || !enabled || records === null) return null;
 
   return (
     <IcpExpiryAlertModal

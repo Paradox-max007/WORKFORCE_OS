@@ -71,6 +71,10 @@ export interface Camp {
   location: string | null;
   capacity: number | null;
   notes: string | null;
+  /** next camp RENT due date (yyyy-mm-dd) — drives the coloured status chip
+   *  on the Camps page and the hourly rent popup (≤ 7 days). Marking the rent
+   *  paid rolls it to the next month (or a manually entered date). */
+  rent_due_date: string | null;
   is_active: boolean;
   created_at: string;
 }
@@ -1227,6 +1231,11 @@ export interface SiteSettings {
   /** how many MONTHS a uniform / material issue lasts before the Uniform
    *  Registry's Renewal column flags it (default 6, super-admin editable) */
   uniform_renewal_months: number;
+  /** popup alert switches (Site Settings → Notifications). Turning one off
+   *  stops that popup for EVERY admin — the ICP and camp-rent alerts are
+   *  completely independent (separate toggles + separate snooze states). */
+  notif_icp_expiry_enabled: boolean;
+  notif_camp_rent_enabled: boolean;
   updated_at: string | null;
   updated_by_name: string | null;
 }
@@ -1246,6 +1255,9 @@ export interface SiteSettingsInput {
   ai_api_key?: string;
   /** uniform / material renewal duration in months (1–60) */
   uniform_renewal_months?: number;
+  /** popup alert switches — patch one without touching the other */
+  notif_icp_expiry_enabled?: boolean;
+  notif_camp_rent_enabled?: boolean;
 }
 
 /** Fallback when no settings row exists yet (fresh DB / RPC failure). */
@@ -1260,6 +1272,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   ai_model: 'gpt-4o-mini',
   ai_api_key_masked: '',
   uniform_renewal_months: 6,
+  notif_icp_expiry_enabled: true,
+  notif_camp_rent_enabled: true,
   updated_at: null,
   updated_by_name: null,
 };

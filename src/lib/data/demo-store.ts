@@ -879,6 +879,13 @@ export const fromYMD = (s: string): Date => {
   return new Date(y, m - 1, d);
 };
 
+/** yyyy-mm-dd exactly `n` days from TODAY (camp rent seed dates). */
+export const ymdPlusDays = (n: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return toYMD(d);
+};
+
 export const addDaysStr = (s: string, n: number): string => {
   const d = fromYMD(s);
   d.setDate(d.getDate() + n);
@@ -969,6 +976,8 @@ function seedDB(): DemoDB {
       ai_model: DEFAULT_SITE_SETTINGS.ai_model,
       ai_api_key: '',
       uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
+      notif_icp_expiry_enabled: true,
+      notif_camp_rent_enabled: true,
       updated_at: null,
       updated_by_name: null,
     },
@@ -1054,11 +1063,20 @@ function seedDB(): DemoDB {
   ];
 
   // ---- camps (accommodation) ----------------------------------------------
-  const mkCamp = (name: string, location: string, capacity: number, notes: string | null = null, active = true): Camp =>
-    ({ id: uid(), name, location, capacity, notes, is_active: active, created_at: nowISO() });
-  const alNahda = mkCamp('Al Nahda Camp', 'Al Nahda 2, Dubai', 60);
-  const sonapur = mkCamp('Sonapur Labour Camp', 'Sonapur, Umm Al Quwain', 120, 'Central kitchen + clinic on site');
-  const muweilah = mkCamp('Muweilah Workers Village', 'Muweilah, Sharjah', 45);
+  // rent_due_date seeds: ymdPlusDays(n) — Al Nahda is 2 days out (RED chip +
+  // popup), Sonapur 6 days out (ORANGE chip + popup), Muweilah comfortably
+  // green, the closed camp has none. The rent popup demo's both colours at
+  // once and "Mark rent paid" rolls a date exactly one month on.
+  const mkCamp = (
+    name: string, location: string, capacity: number,
+    notes: string | null = null, active = true, rentDueDate: string | null = null,
+  ): Camp => ({
+    id: uid(), name, location, capacity, notes,
+    rent_due_date: rentDueDate, is_active: active, created_at: nowISO(),
+  });
+  const alNahda = mkCamp('Al Nahda Camp', 'Al Nahda 2, Dubai', 60, null, true, ymdPlusDays(2));
+  const sonapur = mkCamp('Sonapur Labour Camp', 'Sonapur, Umm Al Quwain', 120, 'Central kitchen + clinic on site', true, ymdPlusDays(6));
+  const muweilah = mkCamp('Muweilah Workers Village', 'Muweilah, Sharjah', 45, null, true, ymdPlusDays(24));
   const closed = mkCamp('Old Jebel Ali Camp', 'Jebel Ali, Dubai', 30, 'Closed for renovation', false);
   db.camps = [alNahda, sonapur, muweilah, closed];
 
@@ -1894,6 +1912,8 @@ function loadDB(): DemoDB {
             ai_model: DEFAULT_SITE_SETTINGS.ai_model,
             ai_api_key: '',
             uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
+            notif_icp_expiry_enabled: true,
+            notif_camp_rent_enabled: true,
             updated_at: null,
             updated_by_name: null,
           };
@@ -1902,6 +1922,19 @@ function loadDB(): DemoDB {
         if (parsed.siteSettings && parsed.siteSettings.logo_url === undefined) {
           parsed.siteSettings.logo_url = null;
         }
+        // notification switches (20261231) shipped after the settings row
+        // existed — heal older shapes to the defaults (both ON)
+        if (parsed.siteSettings) {
+          if (parsed.siteSettings.notif_icp_expiry_enabled === undefined) {
+            parsed.siteSettings.notif_icp_expiry_enabled = true;
+          }
+          if (parsed.siteSettings.notif_camp_rent_enabled === undefined) {
+            parsed.siteSettings.notif_camp_rent_enabled = true;
+          }
+        }
+        // camp rent due dates (20261231) shipped after camps existed — heal
+        // older shapes to "no due date set"
+        parsed.camps?.forEach((c) => { if (c.rent_due_date === undefined) c.rent_due_date = null; });
         // branches shipped in DB v15 — heal older shapes defensively
         if (!parsed.branches) parsed.branches = [];
         if (!parsed.branchAssignments) parsed.branchAssignments = [];

@@ -43,6 +43,7 @@
     "examples",
     "skills",
     "tool-results",
-    "mini-services"
+    "mini-services",
+    "src/lib/db.ts"
   ]
 }

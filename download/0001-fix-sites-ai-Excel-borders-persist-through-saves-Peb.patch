@@ -1,0 +1,1146 @@
+From 2d5617fb2e83795c033582d9932440c15f74d81f Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Mon, 16 Nov 2026 13:11:12 +0000
+Subject: [PATCH] fix(sites+ai): Excel borders persist through saves; Pebby
+ knows site documents; left-aligned back button
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+EXCEL BORDER SAVE FIX
+The CSSOM collapses four equal border sides into the box shorthands
+('border-width: 1px; border-style: solid; border-color: rgb(0, 0, 0)')
+— and with multi-value forms ('border-width: 2px 1px 1px') or per-side
+longhands when only parts match. The editor's save pipeline only looked
+for the four per-side keys, so "All borders" (the most-used preset)
+silently vanished from the saved file — and a re-save could even strip
+borders that came from the original file, because the captured DOM
+state never textually matched the load-time baseline.
+
+canonicalCss now resolves EVERY CSSOM border form (full shorthand,
+collapsed box shorthands, multi-value boxes, per-side shorthands and
+per-side width/style/color longhands) into one canonical
+'border-<side>: <width> <style> #<hex>' entry per side, with width
+keywords normalised (thin/medium/thick -> 1/2/3px) and parenthesis-safe
+value splitting (rgb(255, 0, 0) is one value, not three). Verified
+end-to-end: apply "All borders" -> save -> reopen shows all four sides;
+untouched cells keep their original file styling bit-for-bit.
+
+PEBBY KNOWS THE SITE MEDIA FILES
+- knowledge base gains a 'site_documents' entity: every uploaded Time
+  Card / Timesheet per site (kind, month, type, size, updated-at),
+  rendered as a per-site SITE DOCUMENTS section in the snapshot
+  (demo: one IndexedDB read; prod: one bucket list per site capped to
+  the newest 3 months)
+- new [[LOOKUP]] site-docs=<site name> directive pulls a site's FULL
+  month history on demand (site names may contain spaces, so this
+  directive accepts free text)
+- app guide, welcome copy, chat suggestions and the Site Settings AI
+  scope grid ("Site documents (timesheets & time cards)") updated
+
+TIMESHEETS PAGE HEADER
+Back button moved to the left side (icon button + title block), the
+same pattern as the site and camp detail pages.
+
+Test additions: scripts/test-border-fix.js (real CSSOM fixtures),
+scripts/test-border-roundtrip.js, scripts/jss-border-test.html and a
+site-docs path in the mock AI provider.
+---
+ scripts/jss-border-test.html                  |  59 +++++
+ scripts/mock-ai-provider.mjs                  |  38 ++-
+ scripts/test-border-fix.js                    | 243 ++++++++++++++++++
+ scripts/test-border-roundtrip.js              | 156 +++++++++++
+ src/components/ai/ai-chat-widget.tsx          |  25 +-
+ .../settings/site-settings-page.tsx           |   1 +
+ src/components/sites/site-timesheets-page.tsx |  33 ++-
+ src/components/sites/timesheet-editor.tsx     | 131 ++++++++--
+ src/lib/ai/knowledge.ts                       |  92 ++++++-
+ src/lib/files/site-docs.ts                    |  53 ++++
+ 10 files changed, 797 insertions(+), 34 deletions(-)
+ create mode 100644 scripts/jss-border-test.html
+ create mode 100644 scripts/test-border-fix.js
+ create mode 100644 scripts/test-border-roundtrip.js
+
+diff --git a/scripts/jss-border-test.html b/scripts/jss-border-test.html
+new file mode 100644
+index 0000000..b518738
+--- /dev/null
++++ b/scripts/jss-border-test.html
+@@ -0,0 +1,59 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <meta charset="utf-8">
++  <link rel="stylesheet" href="/node_modules/jspreadsheet-ce/dist/jspreadsheet.css">
++  <script src="/node_modules/jsuites/dist/jsuites.js"></script>
++  <script src="/node_modules/jspreadsheet-ce/dist/index.js"></script>
++</head>
++<body>
++  <div id="host"></div>
++  <pre id="out" style="white-space:pre-wrap"></pre>
++  <script>
++    window.runTest = () => {
++      const host = document.getElementById('host');
++      const out = document.getElementById('out');
++      const lines = [];
++      const log = (...a) => lines.push(a.join(' '));
++
++      // ==== 1) grid init like the editor builds it (reload path) ====
++      const inst = jspreadsheet(host, {
++        root: host,
++        data: [['h1', 'h2'], [1, 2], [3, 4]],
++        minDimensions: [8, 20],
++        columns: Array.from({ length: 8 }, () => ({ align: 'left' })),
++        // what fromExcelSheet/cssOfExcel produces for a bordered cell A1
++        style: { A1: 'background-color:#FFFF00;border-top:1px solid #000000;border-left:1px solid #000000;border-right:1px solid #000000;border-bottom:1px solid #000000' },
++        tableOverflow: true,
++        about: false,
++      });
++
++      log('--- after init with style option ---');
++      const a1Attr = inst.records[0][0].getAttribute('style');
++      log('A1 style attr:', JSON.stringify(a1Attr));
++      log('A1 borderTop computed:', getComputedStyle(inst.records[0][0]).borderTopWidth, getComputedStyle(inst.records[0][0]).borderTopStyle);
++
++      // ==== 2) toolbar flow: applyBorders('all') on selection B2:C3 ====
++      // simulate selection via the internal API the grid itself uses
++      inst.updateSelectionFromCoords(1, 1, 2, 2); // B2..C3
++      const cells = inst.getHighlighted();
++      log('highlighted:', cells.length, 'cells');
++      const B = '1px solid #000000';
++      for (const s of ['top', 'right', 'bottom', 'left']) {
++        inst.setStyle(cells, 'border-' + s, B);
++      }
++      log('--- after toolbar applyBorders on B2:C3 ---');
++      const b2Attr = inst.records[1][1].getAttribute('style');
++      log('B2 style attr:', JSON.stringify(b2Attr));
++      log('B2 borderTop computed:', getComputedStyle(inst.records[1][1]).borderTopWidth, getComputedStyle(inst.records[1][1]).borderTopStyle);
++
++      // ==== 3) captureSnapshot flow: getStyle() ====
++      const styleMap = inst.getStyle();
++      log('--- getStyle() map (only non-empty) ---');
++      for (const [k, v] of Object.entries(styleMap)) log(' ', k, '=>', JSON.stringify(v));
++
++      return lines.join('\n');
++    };
++  </script>
++</body>
++</html>
+diff --git a/scripts/mock-ai-provider.mjs b/scripts/mock-ai-provider.mjs
+index 654454d..e2f0f6e 100644
+--- a/scripts/mock-ai-provider.mjs
++++ b/scripts/mock-ai-provider.mjs
+@@ -74,9 +74,25 @@ const server = http.createServer((req, res) => {
+         }
+       } else if (lastUser.includes('DATABASE LOOKUP RESULT')) {
+         seen.lookups += 1;
+-        const pass = /passport: ([^\n(]+?)(?: \()/.exec(lastUser);
+-        const code = /(?:^|\n)- (PUL-\d{4}-\d+)/.exec(lastUser);
+-        reply = `MOCK LOOKUP ANSWER: passport is ${pass ? pass[1].trim() : 'unknown'} for ${code ? code[1] : 'unknown code'}.`;
++        if (lastUser.includes('SITE DOCUMENTS')) {
++          // [[LOOKUP]] site-docs=<name> round — answer from the full history
++          const site = /SITE DOCUMENTS for "([^"]+)"/.exec(lastUser)?.[1] ?? 'unknown site';
++          const rows = [...lastUser.matchAll(/^- (time-card|timesheet) (\d{4}-\d{2}) \(([^)]+)\)/gm)];
++          if (rows.length === 0 && !lastUser.includes('no Time Card or Timesheet')) {
++            reply = `MOCK LOOKUP PARSE ERROR: unparsed site-docs payload:\n${lastUser.slice(0, 500)}`;
++          } else {
++            const table = [
++              '| Month | Kind | Details |',
++              '|---|---|---|',
++              ...rows.map((r) => `| ${r[2]} | ${r[1]} | ${r[3].trim()} |`),
++            ].join('\n');
++            reply = `MOCK LOOKUP ANSWER: full uploaded-document history of ${site} — ${rows.length} file(s):\n\n${table}`;
++          }
++        } else {
++          const pass = /passport: ([^\n(]+?)(?: \()/.exec(lastUser);
++          const code = /(?:^|\n)- (PUL-\d{4}-\d+)/.exec(lastUser);
++          reply = `MOCK LOOKUP ANSWER: passport is ${pass ? pass[1].trim() : 'unknown'} for ${code ? code[1] : 'unknown code'}.`;
++        }
+       } else if (lastUser.includes('WEB RESEARCH')) {
+         seen.webs += 1;
+         const first = /- ([^—\n]+)\s*\(.*?\)\s*—/.exec(lastUser);
+@@ -112,6 +128,22 @@ const server = http.createServer((req, res) => {
+         const line = findEmployeeLine(system, 'Muhammad Iqbal');
+         const code = line ? /- (PUL-\d{4}-\d+)/.exec(line)[1] : 'PUL-2026-002';
+         reply = `[[LOOKUP]] employees=${code}`;
++      } else if (/full document history of|all documents of|complete document/i.test(lastUser)) {
++        // prove the [[LOOKUP]] site-docs=<name> directive loop
++        const name = /history of ([A-Za-z][A-Za-z ]+?)(?:,|\?|$)/i.exec(lastUser)?.[1]?.trim() ?? 'Marina Heights Tower';
++        reply = `[[LOOKUP]] site-docs=${name}`;
++      } else if (/timesheets? and time cards uploaded|uploaded files|site documents|time cards?\?/i.test(lastUser)) {
++        // answer straight from the SITE DOCUMENTS snapshot section
++        const sec = /SITE DOCUMENTS \(([\s\S]*?)(?:\n\n|$)/.exec(system)?.[1] ?? '';
++        const header = /uploaded files per site — (\d+) file\(s\) across (\d+) site\(s\)/.exec(system);
++        const lines = system.split('\n').filter((l) => l.startsWith('- ') && /(?:time-card|timesheet) \d{4}-\d{2}/.test(l));
++        reply = [
++          `MOCK DB ANSWER: the snapshot's SITE DOCUMENTS section says ${header ? header[1] + ' file(s) across ' + header[2] + ' site(s)' : 'nothing'}:`,
++          '',
++          '| Site | Files |',
++          '|---|---|',
++          ...lines.map((l) => '| ' + l.replace(/^- /, '').split(': ')[0] + ' | ' + (l.split(': ')[1] ?? '') + ' |'),
++        ].join('\n');
+       } else if (/news|weather|current affair/i.test(lastUser)) {
+         reply = '[[WEB: latest UAE business news]]';
+       } else if (/how many employees are (in the directory|on the roster)/i.test(lastUser)) {
+diff --git a/scripts/test-border-fix.js b/scripts/test-border-fix.js
+new file mode 100644
+index 0000000..64d901c
+--- /dev/null
++++ b/scripts/test-border-fix.js
+@@ -0,0 +1,243 @@
++// Verify the FIXED border pipeline with the real CSSOM serialization forms
++// captured from a live browser (see scripts/jss-border-test.html).
++
++const ExcelJS = require('exceljs');
++
++// ---- helpers copied from the EDITED timesheet-editor.tsx ----
++const NAMED_COLORS = {
++  black: '000000', white: 'FFFFFF', red: 'FF0000', lime: '00FF00', blue: '0000FF',
++  yellow: 'FFFF00', cyan: '00FFFF', silver: 'C0C0C0', gray: '808080', grey: '808080',
++};
++function cssColorToHex(v) {
++  if (!v) return null;
++  const s = v.trim().toLowerCase();
++  if (!s || s === 'transparent' || s === 'inherit' || s === 'initial' || s === 'currentcolor') return null;
++  if (s.startsWith('#')) {
++    let h = s.slice(1);
++    if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
++    return /^[0-9a-f]{6}$/.test(h) ? h.toUpperCase() : null;
++  }
++  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?\s*\)/.exec(s);
++  if (m) {
++    if (m[4] !== undefined && Number(m[4]) < 1) return null;
++    return [1, 2, 3].map((i) => Math.min(255, Number(m[i])).toString(16).padStart(2, '0')).join('').toUpperCase();
++  }
++  return NAMED_COLORS[s] ?? null;
++}
++function parseCss(css) {
++  const out = {};
++  for (const part of css.split(';')) {
++    const i = part.indexOf(':');
++    if (i < 0) continue;
++    const k = part.slice(0, i).trim().toLowerCase();
++    const v = part.slice(i + 1).trim();
++    if (k && v) out[k] = v;
++  }
++  return out;
++}
++const BORDER_SIDES = ['top', 'right', 'bottom', 'left'];
++function splitTopLevel(v) {
++  const parts = [];
++  let depth = 0;
++  let cur = '';
++  for (const ch of v.trim()) {
++    if (ch === '(') depth += 1;
++    else if (ch === ')') depth = Math.max(0, depth - 1);
++    if (depth === 0 && /\s/.test(ch)) {
++      if (cur) parts.push(cur);
++      cur = '';
++    } else {
++      cur += ch;
++    }
++  }
++  if (cur) parts.push(cur);
++  return parts;
++}
++function expandCssBox(v) {
++  const p = splitTopLevel(v);
++  if (p.length <= 1) return [p[0] ?? '', p[0] ?? '', p[0] ?? '', p[0] ?? ''];
++  if (p.length === 2) return [p[0], p[1], p[0], p[1]];
++  if (p.length === 3) return [p[0], p[1], p[2], p[1]];
++  return [p[0], p[1], p[2], p[3]];
++}
++function normalizeBorderWidth(w) {
++  const t = (w ?? '').trim().toLowerCase();
++  if (t === 'thin') return '1px';
++  if (t === 'medium') return '2px';
++  if (t === 'thick') return '3px';
++  if (/^0(?:[a-z]+)?$/.test(t)) return '0px';
++  const m = /^([\d.]+)px$/.exec(t);
++  return m ? `${m[1]}px` : t;
++}
++function splitBorderShorthand(v) {
++  let width = '', style = '', color = '';
++  for (const t of v.trim().split(/\s+/)) {
++    if (!width && /^([\d.]+px|thin|medium|thick)$/i.test(t)) width = t;
++    else if (!style && /^(solid|dotted|dashed|double|none|hidden|groove|ridge|inset|outset)$/i.test(t)) style = t.toLowerCase();
++    else color = color ? `${color} ${t}` : t;
++  }
++  return { width, style, color };
++}
++function resolveBorderSides(d) {
++  const boxW = d['border-width'] ? expandCssBox(d['border-width']) : null;
++  const boxS = d['border-style'] ? expandCssBox(d['border-style']) : null;
++  const boxC = d['border-color'] ? expandCssBox(d['border-color']) : null;
++  const full = d['border'] ? splitBorderShorthand(d['border']) : null;
++  const out = {};
++  BORDER_SIDES.forEach((side, i) => {
++    const sh = d[`border-${side}`] ? splitBorderShorthand(d[`border-${side}`]) : null;
++    const width = normalizeBorderWidth(d[`border-${side}-width`] ?? sh?.width ?? boxW?.[i] ?? full?.width);
++    const style = (d[`border-${side}-style`] ?? sh?.style ?? boxS?.[i] ?? full?.style ?? '').toLowerCase();
++    const color = d[`border-${side}-color`] ?? sh?.color ?? boxC?.[i] ?? full?.color ?? '';
++    if (!style || style === 'none' || style === 'hidden') return;
++    if (!width || width === '0px') return;
++    const hex = cssColorToHex(color) ?? '000000';
++    out[side] = `${width} ${style} #${hex}`;
++  });
++  return out;
++}
++function canonicalCss(css) {
++  const d = parseCss(css);
++  const out = {};
++  const borders = resolveBorderSides(d);
++  for (const side of BORDER_SIDES) {
++    const b = borders[side];
++    if (b) out[`border-${side}`] = b;
++  }
++  for (const [k, v] of Object.entries(d)) {
++    if (k === 'display') continue;
++    if (k.startsWith('border')) continue;
++    if (k === 'background-color' || k === 'color') {
++      const hex = cssColorToHex(v);
++      if (!hex) continue;
++      out[k] = `#${hex}`;
++    } else if (k === 'font-weight') {
++      out[k] = v === 'normal' || v === '400' ? 'normal' : 'bold';
++    } else if (k === 'text-align' && v === 'left') {
++      continue;
++    } else {
++      out[k] = v.toLowerCase();
++    }
++  }
++  return Object.keys(out).sort().map((k) => `${k}:${out[k]}`).join(';');
++}
++const dottedCheck = (v) => v.includes('dotted');
++const dashedCheck = (v) => v.includes('dashed');
++function cssBorderToExcel(v) {
++  if (!v || v.includes('none') || v.trim() === '') return null;
++  const color = cssColorToHex((v.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/) ?? [])[1] ?? '') ?? '000000';
++  const w = normalizeBorderWidth(/^([^\s]+)/.exec(v)?.[1]);
++  let style = null;
++  if (/^3px double/.test(v)) style = 'double';
++  else if (dottedCheck(v)) style = 'dotted';
++  else if (dashedCheck(v)) style = 'dashed';
++  else if (w === '2px') style = 'medium';
++  else if (/^([3-9]|\d{2})px$/.test(w)) style = 'thick';
++  else if (w === '1px') style = 'thin';
++  else if (w === '0px') return null;
++  if (!style) return null;
++  return { style, color: { argb: `FF${color}` } };
++}
++function cssToExcelStyle(css) {
++  const d = parseCss(css);
++  const style = {};
++  const bg = cssColorToHex(d['background-color']);
++  if (bg) style.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${bg}` } };
++  const border = {};
++  for (const side of ['top', 'right', 'bottom', 'left']) {
++    const b = cssBorderToExcel(d[`border-${side}`]);
++    if (b) border[side] = b;
++  }
++  if (Object.keys(border).length) style.border = border;
++  return style;
++}
++
++// ---- REAL CSSOM forms captured from Chrome ----
++const CASES = {
++  // "All borders" preset → collapsed box shorthands
++  allBorders: 'text-align: left; border-width: 1px; border-style: solid; border-color: rgb(0, 0, 0);',
++  // "No borders" after previously having borders
++  noBorders: 'text-align: left; border-width: medium; border-style: none; border-color: currentcolor;',
++  // "Outer borders" corner cell (top + left only) → separate longhands
++  outerCorner: 'text-align: left; border-top: 1px solid rgb(0, 0, 0); border-left: 1px solid rgb(0, 0, 0);',
++  // mixed widths after re-styling one side
++  mixedWidth: 'text-align: left; border-width: 2px 1px 1px; border-style: solid; border-color: rgb(0, 0, 0);',
++  // dotted, red
++  dotted: 'text-align: left; border-width: 1px; border-style: dotted; border-color: rgb(255, 0, 0);',
++  // header styling: fill + bold + borders
++  headerStyle: 'text-align: left; background-color: rgb(255, 255, 0); font-weight: bold; border-width: 1px; border-style: solid; border-color: rgb(0, 0, 0);',
++  // one side cleared of a 4-side border
++  clearedTop: 'text-align: left; border-width: medium 1px 1px; border-style: none solid solid; border-color: currentcolor rgb(0, 0, 0) rgb(0, 0, 0);',
++};
++
++let failures = 0;
++const check = (name, cond, detail) => {
++  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  →  ' + detail}`);
++  if (!cond) failures++;
++};
++
++console.log('=== canonicalCss on real CSSOM forms ===');
++const canon = {};
++for (const [name, css] of Object.entries(CASES)) {
++  canon[name] = canonicalCss(css);
++  console.log(` ${name}:\n   in:  ${css}\n   out: ${canon[name]}`);
++}
++
++// what the FILE loader produces (cssOfExcel builds per-side shorthands)
++const fromFile = canonicalCss('background-color:#FFFF00;border-top:1px solid #000000;border-right:1px solid #000000;border-bottom:1px solid #000000;border-left:1px solid #000000;font-weight:bold');
++console.log(` fromFile (per-side form):\n   out: ${fromFile}`);
++
++check('allBorders keeps 4 sides', (canon.allBorders.match(/border-/g) || []).length === 4, canon.allBorders);
++check('allBorders border part === fromFile border part (diff baseline stable!)',
++  canon.allBorders === fromFile
++    .split(';')
++    .filter((kv) => kv.startsWith('border-'))
++    .sort()
++    .join(';'),
++  `${canon.allBorders} vs ${fromFile}`);
++check('allBorders round-trips as Excel borders', (() => {
++  const s = cssToExcelStyle(canon.allBorders);
++  return s.border && ['top', 'right', 'bottom', 'left'].every((k) => s.border[k]?.style === 'thin');
++})(), JSON.stringify(cssToExcelStyle(canon.allBorders)));
++check('noBorders produces no border', !canonicalCss(CASES.noBorders), canon.noBorders);
++check('outerCorner keeps top+left only', (() => {
++  const d = parseCss(canon.outerCorner);
++  return !!d['border-top'] && !!d['border-left'] && !d['border-right'] && !d['border-bottom'];
++})(), canon.outerCorner);
++check('mixedWidth: top 2px (medium), right/bottom/left 1px (thin)', (() => {
++  const d = parseCss(canon.mixedWidth);
++  return d['border-top'] === '2px solid #000000' && d['border-right'] === '1px solid #000000' && d['border-bottom'] === '1px solid #000000' && d['border-left'] === '1px solid #000000';
++})(), canon.mixedWidth);
++check('dotted keeps style + red color', parseCss(canon.dotted)['border-top'] === '1px dotted #FF0000', canon.dotted);
++check('headerStyle keeps fill + bold + borders', (() => {
++  const d = parseCss(canon.headerStyle);
++  return d['background-color'] === '#FFFF00' && d['font-weight'] === 'bold' && !!d['border-top'];
++})(), canon.headerStyle);
++check('clearedTop drops top, keeps other 3', (() => {
++  const d = parseCss(canon.clearedTop);
++  return !d['border-top'] && !!d['border-right'] && !!d['border-bottom'] && !!d['border-left'];
++})(), canon.clearedTop);
++
++console.log('\n=== ExcelJS end-to-end: "All borders" then save + reload ===');
++(async () => {
++  const wb = new ExcelJS.Workbook();
++  const ws = wb.addWorksheet('S1');
++  ws.getCell('B2').value = 42;
++  const buf1 = await wb.xlsx.writeBuffer();
++
++  const wb2 = new ExcelJS.Workbook();
++  await wb2.xlsx.load(buf1);
++  const ws2 = wb2.worksheets[0];
++  // simulate: user selected B2, clicked "All borders", saved
++  ws2.getCell('B2').style = cssToExcelStyle(canonicalCss(CASES.allBorders));
++  const buf2 = await wb2.xlsx.writeBuffer();
++
++  const wb3 = new ExcelJS.Workbook();
++  await wb3.xlsx.load(buf2);
++  const b = wb3.worksheets[0].getCell('B2').style.border;
++  const ok = b && b.top.style === 'thin' && b.right.style === 'thin' && b.bottom.style === 'thin' && b.left.style === 'thin';
++  check('saved file really carries all four thin borders', ok, JSON.stringify(b));
++
++  console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
++  process.exit(failures === 0 ? 0 : 1);
++})();
+diff --git a/scripts/test-border-roundtrip.js b/scripts/test-border-roundtrip.js
+new file mode 100644
+index 0000000..8fd14ac
+--- /dev/null
++++ b/scripts/test-border-roundtrip.js
+@@ -0,0 +1,156 @@
++// Round-trip test of the timesheet editor's save pipeline (ExcelJS part).
++// Replicates the exact functions from src/components/sites/timesheet-editor.tsx.
++
++const ExcelJS = require('exceljs');
++
++// ---- copied helpers from timesheet-editor.tsx ----
++const NAMED_COLORS = {
++  black: '000000', white: 'FFFFFF', red: 'FF0000', lime: '00FF00', blue: '0000FF',
++  yellow: 'FFFF00', magenta: 'FFC0DB', cyan: '00FFFF', silver: 'C0C0C0', gray: '808080',
++  grey: '808080', maroon: '800000', olive: '808000', green: '008000', purple: '800080',
++  teal: '008080', navy: '000080', orange: 'FFA500', pink: 'FFC0CB', gold: 'FFD700',
++  brown: 'A52A2A', beige: 'F5F5DC', ivory: 'FFFFF0',
++};
++
++function cssColorToHex(v) {
++  if (!v) return null;
++  const s = v.trim().toLowerCase();
++  if (!s || s === 'transparent' || s === 'inherit' || s === 'initial' || s === 'currentcolor') return null;
++  if (s.startsWith('#')) {
++    let h = s.slice(1);
++    if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split('').map((c) => c + c).join('');
++    return /^[0-9a-f]{6}$/.test(h) ? h.toUpperCase() : null;
++  }
++  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?\s*\)/.exec(s);
++  if (m) {
++    if (m[4] !== undefined && Number(m[4]) < 1) return null;
++    const hex = [1, 2, 3].map((i) => Math.min(255, Number(m[i])).toString(16).padStart(2, '0')).join('');
++    return hex.toUpperCase();
++  }
++  return NAMED_COLORS[s] ?? null;
++}
++
++function parseCss(css) {
++  const out = {};
++  for (const part of css.split(';')) {
++    const i = part.indexOf(':');
++    if (i < 0) continue;
++    const k = part.slice(0, i).trim().toLowerCase();
++    const v = part.slice(i + 1).trim();
++    if (k && v) out[k] = v;
++  }
++  return out;
++}
++
++function canonicalBorder(v) {
++  if (!v || v.includes('none') || v.trim() === '') return null;
++  const width = /^(\d+)px/.exec(v)?.[1] ?? '1';
++  let style = 'solid';
++  if (v.includes('double')) style = 'double';
++  else if (v.includes('dotted')) style = 'dotted';
++  else if (v.includes('dashed')) style = 'dashed';
++  const hex = cssColorToHex((v.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/) ?? [])[1] ?? '') ?? '000000';
++  return `${width}px ${style} #${hex}`;
++}
++
++function canonicalCss(css) {
++  const d = parseCss(css);
++  const out = {};
++  for (const [k, v] of Object.entries(d)) {
++    if (k === 'display') continue;
++    if (k === 'background-color' || k === 'color') {
++      const hex = cssColorToHex(v);
++      if (!hex) continue;
++      out[k] = `#${hex}`;
++    } else if (k === 'font-weight') {
++      out[k] = v === 'normal' || v === '400' ? 'normal' : 'bold';
++    } else if (k === 'font-family') {
++      const fam = v.replace(/["']/g, '').trim();
++      if (fam && fam !== 'inherit' && fam !== 'initial') out[k] = fam;
++    } else if (k === 'text-decoration') {
++      const set = ['underline', 'line-through'].filter((t) => v.includes(t));
++      if (set.length) out[k] = set.join(' ');
++    } else if (k === 'border-top' || k === 'border-right' || k === 'border-bottom' || k === 'border-left') {
++      const b = canonicalBorder(v);
++      if (b) out[k] = b;
++    } else {
++      if (k === 'text-align' && v === 'left') continue;
++      out[k] = v.toLowerCase();
++    }
++  }
++  return Object.keys(out).sort().map((k) => `${k}:${out[k]}`).join(';');
++}
++
++const dottedCheck = (v) => v.includes('dotted');
++const dashedCheck = (v) => v.includes('dashed');
++
++function cssBorderToExcel(v) {
++  if (!v || v.includes('none') || v.trim() === '') return null;
++  const color = cssColorToHex((v.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/) ?? [])[1] ?? '') ?? '000000';
++  let style = null;
++  if (/^3px double/.test(v)) style = 'double';
++  else if (dottedCheck(v)) style = 'dotted';
++  else if (dashedCheck(v)) style = 'dashed';
++  else if (/^2px/.test(v)) style = 'medium';
++  else if (/^([3-9]|\d{2})px/.test(v)) style = 'thick';
++  else if (/^1px/.test(v)) style = 'thin';
++  if (!style) return null;
++  return { style, color: { argb: `FF${color}` } };
++}
++
++function cssToExcelStyle(css, numFmt) {
++  const d = parseCss(css);
++  const style = {};
++  if (numFmt) style.numFmt = numFmt;
++  const bg = cssColorToHex(d['background-color']);
++  if (bg) style.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${bg}` } };
++  const border = {};
++  for (const side of ['top', 'right', 'bottom', 'left']) {
++    const b = cssBorderToExcel(d[`border-${side}`]);
++    if (b) border[side] = b;
++  }
++  if (Object.keys(border).length) style.border = border;
++  return style;
++}
++
++// ---- TEST ----
++(async () => {
++  // 1) create a workbook like a freshly uploaded timesheet
++  const wb = new ExcelJS.Workbook();
++  const ws = wb.addWorksheet('Sheet1');
++  ws.getCell('A1').value = 'Name';
++  ws.getCell('B1').value = 'Hours';
++  ws.getCell('A2').value = 'John';
++  ws.getCell('B2').value = 8;
++  const origBuf = await wb.xlsx.writeBuffer();
++  console.log('STEP1: original workbook written,', origBuf.byteLength, 'bytes');
++
++  // 2) reload (like parseDoc does)
++  const wb2 = new ExcelJS.Workbook();
++  await wb2.xlsx.load(origBuf);
++  const ws2 = wb2.worksheets[0];
++
++  // 3) simulate what the browser/jSS gives captureSnapshot after the user
++  //    applies "All borders" via the toolbar:
++  //    td.style.borderTop = '1px solid #000000' → getAttribute('style') →
++  //    "border-top: 1px solid rgb(0, 0, 0); ..." → canonicalCss
++  const browserStyleAttr = 'border-top: 1px solid rgb(0, 0, 0); border-right: 1px solid rgb(0, 0, 0); border-bottom: 1px solid rgb(0, 0, 0); border-left: 1px solid rgb(0, 0, 0);';
++  const captured = canonicalCss(browserStyleAttr);
++  console.log('STEP2: captured canonical css =', JSON.stringify(captured));
++
++  // 4) patchSheet step 3: cell.style = cssToExcelStyle(captured)
++  const cell = ws2.getCell('B2');
++  cell.style = cssToExcelStyle(captured, undefined);
++  console.log('STEP3: cell.style assigned =', JSON.stringify(cell.style));
++
++  // 5) write + reload + check
++  const outBuf = await wb2.xlsx.writeBuffer();
++  console.log('STEP4: saved workbook,', outBuf.byteLength, 'bytes');
++
++  const wb3 = new ExcelJS.Workbook();
++  await wb3.xlsx.load(outBuf);
++  const ws3 = wb3.worksheets[0];
++  const check = ws3.getCell('B2').style;
++  console.log('STEP5: B2 style after round-trip =', JSON.stringify(check, null, 1));
++  console.log('RESULT:', check && check.border ? 'BORDERS SAVED OK' : 'BORDERS LOST!');
++})().catch((e) => { console.error('TEST FAILED:', e); process.exit(1); });
+diff --git a/src/components/ai/ai-chat-widget.tsx b/src/components/ai/ai-chat-widget.tsx
+index 1533f73..fb4b44a 100644
+--- a/src/components/ai/ai-chat-widget.tsx
++++ b/src/components/ai/ai-chat-widget.tsx
+@@ -45,7 +45,9 @@ import { aiProxyHeaders } from '@/lib/ai/client';
+ import {
+   BOT_NAME, buildAiKnowledgeBase, buildAiSystemPrompt,
+   formatAttendanceMonth, formatEmployeeDeepDive, formatSalarySheetPeriod,
++  formatSiteDocuments,
+ } from '@/lib/ai/knowledge';
++import { listSiteDocs, monthsSince } from '@/lib/files/site-docs';
+ import {
+   parseAiQueryDirective, runAiQuery, type AiQuerySpec,
+ } from '@/lib/ai/query-engine';
+@@ -70,14 +72,16 @@ interface ChatBubble {
+ 
+ /** One parsed [[LOOKUP]] directive (the model replies with exactly one). */
+ interface LookupDirective {
+-  kind: 'employees' | 'attendance' | 'salary';
++  kind: 'employees' | 'attendance' | 'salary' | 'site-docs';
+   codes?: string[];
+   month?: string; // YYYY-MM
++  siteName?: string; // free-text site name (site-docs)
+ }
+ 
+ const SUGGESTIONS = [
+   'When was Hassan cancelled, and why?',
+   "What's the amount paid as salary in October, and how much is pending?",
++  'Which sites have their timesheets and time cards uploaded?',
+   'Who supervises which branch, and what permissions do the admins have?',
+   "What's the latest business news in the UAE?",
+ ];
+@@ -87,6 +91,9 @@ const SUGGESTIONS = [
+  *  for the directive alone. */
+ function parseLookupDirective(reply: string): LookupDirective | null {
+   const text = reply.trim();
++  // site names contain spaces — this form needs its own, looser value match
++  const siteDocs = /^\[\[LOOKUP\]\]\s*site-docs\s*=\s*(.+?)\s*$/i.exec(text);
++  if (siteDocs) return { kind: 'site-docs', siteName: siteDocs[1] };
+   const m = /^\[\[LOOKUP\]\]\s*(\w+)=([\w,\-]+)\s*$/i.exec(text);
+   if (!m) return null;
+   const [, kindRaw, value] = m;
+@@ -397,6 +404,19 @@ export function AiChatWidget() {
+       const matched = [...active, ...cancelled].filter((e) => wanted.has(e.employee_code.toUpperCase()));
+       return `DATABASE LOOKUP RESULT — full records of ${matched.length} employee(s):\n${formatEmployeeDeepDive(matched)}`;
+     }
++    if (dir.kind === 'site-docs') {
++      // a site's FULL uploaded-document history (every month since it started)
++      const sites = await dataApi.listSites();
++      const needle = (dir.siteName ?? '').trim().toLowerCase();
++      const site = sites.find((s) => s.name.toLowerCase() === needle)
++        ?? sites.find((s) => s.name.toLowerCase().includes(needle));
++      if (!site) {
++        return `DATABASE LOOKUP ERROR — no site named "${dir.siteName}" exists. The snapshot's SITES section lists every site; pick the exact name and re-run the [[LOOKUP]].`;
++      }
++      const months = monthsSince(site.created_at);
++      const docs = await listSiteDocs(site.id, months).catch(() => []);
++      return `DATABASE LOOKUP RESULT:\n${formatSiteDocuments(site.name, docs)}`;
++    }
+     const month = dir.month ?? '';
+     if (dir.kind === 'attendance') {
+       const [records, active, cancelled] = await Promise.all([
+@@ -580,7 +600,8 @@ export function AiChatWidget() {
+                     <p className="text-sm font-semibold">Hi, I&apos;m {BOT_NAME} — Smart Assistant</p>
+                     <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                       I search the whole {settings.project_name} database on every question — employees,
+-                      attendance, payroll, advances, cancellations, admin permissions and more — and
++                      attendance, payroll, advances, cancellations, admin permissions, site documents
++                      (timesheets &amp; time cards) and more — and
+                       I can run complex queries on any table. Multi-record answers render as scrollable
+                       tables. For anything else, I research the web.
+                     </p>
+diff --git a/src/components/settings/site-settings-page.tsx b/src/components/settings/site-settings-page.tsx
+index 4d1e748..5d6fb87 100644
+--- a/src/components/settings/site-settings-page.tsx
++++ b/src/components/settings/site-settings-page.tsx
+@@ -77,6 +77,7 @@ const SCOPE_LABELS: Record<string, string> = {
+   fines: 'Fines',
+   notifications: 'Notifications',
+   deduction_settings: 'Deduction rule',
++  site_documents: 'Site documents (timesheets & time cards)',
+ };
+ 
+ /** Read an image file → a compact square-fitting PNG data URL (max 256px) —
+diff --git a/src/components/sites/site-timesheets-page.tsx b/src/components/sites/site-timesheets-page.tsx
+index 7d0b118..b808346 100644
+--- a/src/components/sites/site-timesheets-page.tsx
++++ b/src/components/sites/site-timesheets-page.tsx
+@@ -34,7 +34,7 @@ import {
+   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+ } from '@/components/ui/alert-dialog';
+-import { EmptyState, PageHeader } from '@/components/shared/primitives';
++import { EmptyState } from '@/components/shared/primitives';
+ import { dataApi } from '@/lib/data';
+ import {
+   deleteSiteDoc, downloadSiteDoc, isEditableTimesheet, listSiteDocs, monthLabel,
+@@ -315,15 +315,30 @@ export function SiteTimesheetsPage() {
+ 
+   return (
+     <>
+-      <PageHeader
+-        title="Timesheets / Time Cards"
+-        description={`Monthly document archive of ${site.name}`}
+-        actions={
+-          <Button variant="outline" className="gap-2" onClick={() => navigateTo('sites')}>
+-            <ArrowLeft className="size-4" /> Back to Sites
++      {/* ---- header: back button on the LEFT, same pattern as the site and
++           camp detail pages (icon button + title block) ---- */}
++      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
++        <div className="flex items-start gap-3">
++          <Button
++            variant="outline"
++            size="icon"
++            onClick={() => navigateTo('sites')}
++            aria-label="Back to sites"
++            className="size-10 shrink-0"
++          >
++            <ArrowLeft size={17} />
+           </Button>
+-        }
+-      />
++          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 p-2.5 text-brand">
++            <FileSpreadsheet size={20} />
++          </div>
++          <div className="min-w-0">
++            <h1 className="text-xl font-semibold tracking-tight md:text-2xl">Timesheets / Time Cards</h1>
++            <p className="mt-1 truncate text-sm text-muted-foreground">
++              Monthly document archive of {site.name}
++            </p>
++          </div>
++        </div>
++      </div>
+ 
+       {/* ---- Row 1: site identity ---- */}
+       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+diff --git a/src/components/sites/timesheet-editor.tsx b/src/components/sites/timesheet-editor.tsx
+index d54d934..df55dc4 100644
+--- a/src/components/sites/timesheet-editor.tsx
++++ b/src/components/sites/timesheet-editor.tsx
+@@ -253,13 +253,17 @@ const EXCEL_BORDER_TO_CSS: Record<string, string> = {
+ function cssBorderToExcel(v: string | undefined): { style: string; color: { argb: string } } | null {
+   if (!v || v.includes('none') || v.trim() === '') return null;
+   const color = cssColorToHex((v.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/) ?? [])[1] ?? '') ?? '000000';
++  // widths arrive pre-normalised from canonicalCss ('thin'/'medium'/'thick'
++  // keywords → px), but accept them here as well (defensive)
++  const w = normalizeBorderWidth(/^([^\s]+)/.exec(v)?.[1]);
+   let style: string | null = null;
+   if (/^3px double/.test(v)) style = 'double';
+   else if (dottedCheck(v)) style = 'dotted';
+   else if (dashedCheck(v)) style = 'dashed';
+-  else if (/^2px/.test(v)) style = 'medium';
+-  else if (/^([3-9]|\d{2})px/.test(v)) style = 'thick';
+-  else if (/^1px/.test(v)) style = 'thin';
++  else if (w === '2px') style = 'medium';
++  else if (/^([3-9]|\d{2})px$/.test(w)) style = 'thick';
++  else if (w === '1px') style = 'thin';
++  else if (w === '0px') return null;
+   if (!style) return null;
+   return { style, color: { argb: `FF${color}` } };
+ }
+@@ -279,13 +283,118 @@ function parseCss(css: string): Record<string, string> {
+   return out;
+ }
+ 
++// ---- borders --------------------------------------------------------------
++// The CSSOM plays tricks with border serialisation: setting the four sides to
++// the SAME value ('All borders' — by far the most used preset) collapses the
++// style attribute into the box shorthands
++//     'border-width: 1px; border-style: solid; border-color: rgb(0, 0, 0);'
++// (with multi-value forms like 'border-width: 2px 1px 1px' when sides differ
++// only partially, and per-side longhands 'border-top-width', …, plus the full
++// 'border' shorthand). The canonical form the save pipeline understands is
++// one 'border-<side>: <width> <style> #<hex>' entry per side — everything the
++// browser throws at us is resolved into that below, so borders survive the
++// DOM → snapshot → xlsx round-trip bit-for-bit.
++
++type BorderSide = 'top' | 'right' | 'bottom' | 'left';
++const BORDER_SIDES: BorderSide[] = ['top', 'right', 'bottom', 'left'];
++
++/** Split a declaration value on whitespace OUTSIDE parentheses —
++ *  'rgb(255, 0, 0)' is ONE value, not three. */
++function splitTopLevel(v: string): string[] {
++  const parts: string[] = [];
++  let depth = 0;
++  let cur = '';
++  for (const ch of v.trim()) {
++    if (ch === '(') depth += 1;
++    else if (ch === ')') depth = Math.max(0, depth - 1);
++    if (depth === 0 && /\s/.test(ch)) {
++      if (cur) parts.push(cur);
++      cur = '';
++    } else {
++      cur += ch;
++    }
++  }
++  if (cur) parts.push(cur);
++  return parts;
++}
++
++/** CSS box shorthand expansion: '1px' | '1px 2px' | '1px 2px 3px' |
++ *  '1px 2px 3px 4px' (top right bottom left) → one value per side. */
++function expandCssBox(v: string): [string, string, string, string] {
++  const p = splitTopLevel(v);
++  if (p.length <= 1) return [p[0] ?? '', p[0] ?? '', p[0] ?? '', p[0] ?? ''];
++  if (p.length === 2) return [p[0], p[1], p[0], p[1]];
++  if (p.length === 3) return [p[0], p[1], p[2], p[1]];
++  return [p[0], p[1], p[2], p[3]];
++}
++
++/** CSS width keywords → px, so canonical strings stay stable and comparable
++ *  ('medium' is what the CSSOM emits for a side reset back to its default). */
++function normalizeBorderWidth(w: string | undefined): string {
++  const t = (w ?? '').trim().toLowerCase();
++  if (t === 'thin') return '1px';
++  if (t === 'medium') return '2px';
++  if (t === 'thick') return '3px';
++  if (/^0(?:[a-z]+)?$/.test(t)) return '0px';
++  const m = /^([\d.]+)px$/.exec(t);
++  return m ? `${m[1]}px` : t;
++}
++
++/** '1px solid #000' / '1px solid rgb(0, 0, 0)' → { width, style, color }. */
++function splitBorderShorthand(v: string): { width: string; style: string; color: string } {
++  let width = '';
++  let style = '';
++  let color = '';
++  for (const t of v.trim().split(/\s+/)) {
++    if (!width && /^([\d.]+px|thin|medium|thick)$/i.test(t)) width = t;
++    else if (!style && /^(solid|dotted|dashed|double|none|hidden|groove|ridge|inset|outset)$/i.test(t)) style = t.toLowerCase();
++    else color = color ? `${color} ${t}` : t;
++  }
++  return { width, style, color };
++}
++
++/** Parse a style declaration record and produce ONE canonical
++ *  '<width> <style> #<hex>' string per bordered side ('none'/0-width sides
++ *  are omitted). Inputs may come in any CSSOM shape — collapsed box
++ *  shorthands, per-side longhands, per-side shorthands or the full shorthand. */
++function resolveBorderSides(d: Record<string, string>): Partial<Record<BorderSide, string>> {
++  const boxW = d['border-width'] ? expandCssBox(d['border-width']) : null;
++  const boxS = d['border-style'] ? expandCssBox(d['border-style']) : null;
++  const boxC = d['border-color'] ? expandCssBox(d['border-color']) : null;
++  const full = d['border'] ? splitBorderShorthand(d['border']) : null;
++  const out: Partial<Record<BorderSide, string>> = {};
++  BORDER_SIDES.forEach((side, i) => {
++    // per-side shorthand wins, then per-side longhands, then the collapsed
++    // box shorthands, then the full 'border' shorthand
++    const sh = d[`border-${side}`] ? splitBorderShorthand(d[`border-${side}`]) : null;
++    const width = normalizeBorderWidth(d[`border-${side}-width`] ?? sh?.width ?? boxW?.[i] ?? full?.width);
++    const style = (d[`border-${side}-style`] ?? sh?.style ?? boxS?.[i] ?? full?.style ?? '').toLowerCase();
++    const color = d[`border-${side}-color`] ?? sh?.color ?? boxC?.[i] ?? full?.color ?? '';
++    if (!style || style === 'none' || style === 'hidden') return; // no border
++    if (!width || width === '0px') return;
++    const hex = cssColorToHex(color) ?? '000000'; // 'currentcolor' etc. → black
++    out[side] = `${width} ${style} #${hex}`;
++  });
++  return out;
++}
++
+ /** Canonical serialisation of a cell's CSS so that load-time and DOM-time
+- *  strings compare equal (the browser re-serialises rgb()/spacing/case). */
++ *  strings compare equal (the browser re-serialises rgb()/spacing/case and
++ *  COLLAPSES equal border sides into border-width/style/color shorthands). */
+ function canonicalCss(css: string): string {
+   const d = parseCss(css);
+   const out: Record<string, string> = {};
++
++  // borders first — every CSSOM form resolved into per-side entries
++  const borders = resolveBorderSides(d);
++  for (const side of BORDER_SIDES) {
++    const b = borders[side];
++    if (b) out[`border-${side}`] = b; // 'none'/empty borders are dropped entirely
++  }
++
+   for (const [k, v] of Object.entries(d)) {
+     if (k === 'display') continue; // grid-internal (merged hidden cells)
++    if (k.startsWith('border')) continue; // handled above
+     if (k === 'background-color' || k === 'color') {
+       const hex = cssColorToHex(v);
+       // "no fill" / "automatic text" — drop the key so a cleared fill or
+@@ -302,9 +411,6 @@ function canonicalCss(css: string): string {
+     } else if (k === 'text-decoration') {
+       const set = ['underline', 'line-through'].filter((t) => v.includes(t));
+       if (set.length) out[k] = set.join(' ');
+-    } else if (k === 'border-top' || k === 'border-right' || k === 'border-bottom' || k === 'border-left') {
+-      const b = canonicalBorder(v);
+-      if (b) out[k] = b; // 'none' / empty borders are dropped entirely
+     } else {
+       // the grid renders every cell with the column default 'left' (Excel's
+       // own default) — drop it so untouched cells never look "changed"
+@@ -315,17 +421,6 @@ function canonicalCss(css: string): string {
+   return Object.keys(out).sort().map((k) => `${k}:${out[k]}`).join(';');
+ }
+ 
+-function canonicalBorder(v: string): string | null {
+-  if (!v || v.includes('none') || v.trim() === '') return null; // no border
+-  const width = /^(\d+)px/.exec(v)?.[1] ?? '1';
+-  let style = 'solid';
+-  if (v.includes('double')) style = 'double';
+-  else if (v.includes('dotted')) style = 'dotted';
+-  else if (v.includes('dashed')) style = 'dashed';
+-  const hex = cssColorToHex((v.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/) ?? [])[1] ?? '') ?? '000000';
+-  return `${width}px ${style} #${hex}`;
+-}
+-
+ function stripHtml(s: string): string {
+   return s.replace(/<[^>]*>/g, '');
+ }
+diff --git a/src/lib/ai/knowledge.ts b/src/lib/ai/knowledge.ts
+index b122c3d..3be625a 100644
+--- a/src/lib/ai/knowledge.ts
++++ b/src/lib/ai/knowledge.ts
+@@ -25,6 +25,12 @@
+ 
+ import { dataApi } from '@/lib/data';
+ import { queryableTablesDoc } from '@/lib/ai/query-engine';
++import {
++  listAllSiteDocSummaries,
++  listSiteDocs,
++  monthsSince,
++  type SiteDocSummary,
++} from '@/lib/files/site-docs';
+ import type {
+   AdminAccess, Attendance, EmployeeVM, LeaveRequestVM, Notification, SalarySheetReport,
+   SiteSettings, UniformEntry, WarningVM, FineVM, CancellationRequestVM,
+@@ -51,6 +57,7 @@ MODULES
+ - Cancelled employees: archived workforce (Employees page → status filter "Cancelled"). Their attendance, salary history, advances, uniforms, warnings and fines remain readable everywhere for future reference.
+ - Branches: regional groups owning sites; admins are granted branches (or direct site access).
+ - Sites: work sites (client, project, supervisor, team leader, live status); printable A4 Daily Attendance paper per site.
++- Site Timesheets / Time Cards: per-site monthly document archive — for every month since a site started there are two OPTIONAL slots: a Time Card (PDF) and a Timesheet (XLSX or PDF). Excel timesheets open in the in-app editor and save back with all formatting. The snapshot's SITE DOCUMENTS section lists the uploaded files per site; for a site's full history use the [[LOOKUP]] site-docs directive.
+ - Camps: accommodation with block/room assignments.
+ - Attendance: per-site monthly marking. Markers: 'A' = absent, a number (e.g. 8 / 8.5) = worked hours, blank = no record. Free text can also count as present.
+ - Working Hours: total & monthly history per employee; lifetime hours drive the experience tier.
+@@ -117,6 +124,12 @@ export async function buildAiKnowledgeBase(): Promise<AiKnowledgeBase> {
+   const val = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
+     r.status === 'fulfilled' ? r.value : fallback;
+ 
++  // site documents (uploaded timesheets / time cards) — depends on the sites
++  // list, so it runs as a second (still cheap) round: demo = one IndexedDB
++  // read, prod = one bucket list per site capped to the newest 3 months
++  const sitesList = val(sites, [] as { id: string; name: string; created_at: string }[]);
++  const siteDocs = await listAllSiteDocSummaries(sitesList, 3).catch(() => [] as SiteDocSummary[]);
++
+   const data: Record<string, unknown> = {
+     admins: val(adminAccess, []),
+     branches: val(branches, []),
+@@ -141,6 +154,7 @@ export async function buildAiKnowledgeBase(): Promise<AiKnowledgeBase> {
+     },
+     advance_book: val(advanceBook, null),
+     deduction_settings: val(deductionSettings, null),
++    site_documents: siteDocs,
+   };
+ 
+   const counts: Record<string, number> = Object.fromEntries(
+@@ -158,6 +172,7 @@ export async function buildAiKnowledgeBase(): Promise<AiKnowledgeBase> {
+         return [k, Array.isArray(rep) ? rep.length : 0];
+       }
+       if (k === 'deduction_settings') return [k, v ? 1 : 0];
++      if (k === 'site_documents') return [k, Array.isArray(v) ? v.length : 0];
+       return [k, Array.isArray(v) ? v.length : 0];
+     }),
+   );
+@@ -292,7 +307,7 @@ export function formatSalarySheetPeriod(
+ interface SnapshotInput {
+   admins: AdminAccess[];
+   branches: { name: string; location: string | null; is_active: boolean; site_count: number; employee_count: number }[];
+-  sites: { name: string; client_name: string | null; project_name: string | null; supervisor: string | null; is_active: boolean; employee_count: number }[];
++  sites: { id: string; name: string; client_name: string | null; project_name: string | null; supervisor: string | null; is_active: boolean; employee_count: number }[];
+   camps: { name: string; location: string | null; capacity: number | null; is_active: boolean; employee_count: number }[];
+   employees: EmployeeVM[];
+   cancelledEmployees: EmployeeVM[];
+@@ -309,12 +324,80 @@ interface SnapshotInput {
+   salarySheet: { year: number; month: number; report: SalarySheetReport | null };
+   advanceBook: { records: { full_name: string; employee_code: string; amount: number; given_date: string; cut_year: number; cut_month: number; note: string | null; cleared: boolean; overdue: boolean; from_time_card?: boolean }[]; totals: { due_count: number; due_amount: number; overdue_count: number; overdue_amount: number; cleared_count: number; cleared_amount: number } } | null;
+   deductionSettings: { absent_free_days: number; absent_deduction_amount: number; updated_by_name: string | null } | null;
++  siteDocuments: SiteDocSummary[];
+ }
+ 
+ /** Soft ceiling for the snapshot text. The /api/ai proxy accepts messages up
+  *  to 150k chars; the guide + framing need headroom, so trim at ~110k. */
+ const MAX_SNAPSHOT_CHARS = 110_000;
+ 
++/** '45 KB' / '1.2 MB' — compact human file size for snapshot lines. */
++function fmtDocSize(bytes: number): string {
++  if (!bytes || bytes <= 0) return '—';
++  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
++  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
++  return `${bytes} B`;
++}
++
++/** One uploaded file → one compact line part:
++ *  'time-card 2026-11 (PDF · 1.2 MB · updated 2026-11-15)'. */
++function siteDocLinePart(doc: SiteDocSummary): string {
++  const kind = doc.kind === 'time-card' ? 'time-card' : 'timesheet';
++  const bits = [doc.ext.toUpperCase(), fmtDocSize(doc.size)];
++  if (doc.updatedAt) bits.push(`updated ${fmtDateTime(doc.updatedAt)}`);
++  return `${kind} ${doc.month} (${bits.join(' · ')})`;
++}
++
++/** Snapshot section: the media files uploaded per site, one line per site. */
++function formatSiteDocumentsGrouped(
++  docs: SiteDocSummary[],
++  sites: { id: string; name: string }[],
++): string {
++  const nameOf = new Map(sites.map((s) => [s.id, s.name]));
++  const perSite = new Map<string, SiteDocSummary[]>();
++  for (const doc of docs) {
++    const list = perSite.get(doc.siteId) ?? [];
++    list.push(doc);
++    perSite.set(doc.siteId, list);
++  }
++  const lines: string[] = [];
++  for (const [siteId, list] of perSite) {
++    const name = nameOf.get(siteId) ?? siteId.slice(0, 8);
++    const parts = list
++      .slice()
++      .sort((a, b) => b.month.localeCompare(a.month) || a.kind.localeCompare(b.kind))
++      .map(siteDocLinePart);
++    lines.push(`- ${name}: ${parts.join(' · ')}`);
++  }
++  if (lines.length === 0) {
++    return `SITE DOCUMENTS (uploaded files per site — 0): no Time Card or Timesheet has been uploaded for any site yet (both slots are optional each month).`;
++  }
++  const total = docs.length;
++  return [
++    `SITE DOCUMENTS (uploaded files per site — ${total} file(s) across ${perSite.size} site(s); every month has two OPTIONAL slots: a Time Card PDF and a Timesheet XLSX/PDF)`,
++    ...lines,
++  ].join('\n');
++}
++
++/** On-demand [[LOOKUP]] site-docs=<site name> result — the site's FULL month
++ *  history of uploaded files (the snapshot only carries the newest months). */
++export function formatSiteDocuments(
++  siteName: string,
++  docs: SiteDocSummary[],
++): string {
++  if (docs.length === 0) {
++    return `SITE DOCUMENTS for "${siteName}": no Time Card or Timesheet uploaded in any month.`;
++  }
++  return [
++    `SITE DOCUMENTS for "${siteName}" — ${docs.length} file(s), full month history:`,
++    ...docs
++      .slice()
++      .sort((a, b) => b.month.localeCompare(a.month) || a.kind.localeCompare(b.kind))
++      .map((doc) => `- ${siteDocLinePart(doc)}${doc.name ? ` · file: ${doc.name}` : ''}`),
++  ].join('\n');
++}
++
++
+ function buildSnapshotText(d: SnapshotInput): string {
+   const sections: string[] = [];
+ 
+@@ -342,6 +425,9 @@ function buildSnapshotText(d: SnapshotInput): string {
+     ...d.sites.map((s) => `- ${s.name}${s.client_name ? ` · client: ${s.client_name}` : ''}${s.project_name ? ` · project: ${s.project_name}` : ''}${s.supervisor ? ` · supervisor: ${s.supervisor}` : ''} · ${s.is_active ? 'active' : 'inactive'} · crew ${s.employee_count}`),
+   ].join('\n'));
+ 
++  // uploaded media files per site (Time Cards / Timesheets) — grouped per site
++  sections.push(formatSiteDocumentsGrouped(d.siteDocuments, d.sites));
++
+   sections.push([
+     `CAMPS (${d.camps.length})`,
+     ...d.camps.map((c) => `- ${c.name}${c.location ? ` · ${c.location}` : ''}${c.capacity ? ` · capacity ${c.capacity}` : ''} · ${c.is_active ? 'active' : 'inactive'} · ${c.employee_count} resident(s)`),
+@@ -463,6 +549,7 @@ export function buildAiSystemPrompt(kb: AiKnowledgeBase, settings: SiteSettings)
+     salarySheet: (raw.salary_sheet_current_month as SnapshotInput['salarySheet']) ?? { year: 0, month: 0, report: null },
+     advanceBook: (raw.advance_book as SnapshotInput['advanceBook']) ?? null,
+     deductionSettings: (raw.deduction_settings as SnapshotInput['deductionSettings']) ?? null,
++    siteDocuments: list<SiteDocSummary>('site_documents'),
+   };
+   const snapshot = buildSnapshotText(d);
+ 
+@@ -482,10 +569,11 @@ export function buildAiSystemPrompt(kb: AiKnowledgeBase, settings: SiteSettings)
+     '=== ANSWER PROTOCOL ===',
+     '1. App/workforce/payroll questions: SEARCH the snapshot carefully first — match names, employee codes (e.g. PUL-2026-NNN), sites, dates — then answer precisely; compute sums, counts and averages when asked. The snapshot carries every request\'s timestamps (requested_at / reviewed_at): e.g. "when was X cancelled" = the reviewed_at of X\'s APPROVED cancellation request, and the CANCELLED EMPLOYEES directory line already carries it.',
+     '2. [[QUERY]] — when the snapshot omits the detail you need (exact timestamps of a specific row, other months, filtered / sorted / aggregated / cross-table views), reply with EXACTLY one directive line (see the query engine section for syntax and examples). The system executes it and asks you again — then answer. You may chain up to 3 query rounds (e.g. resolve a name to a code, then pull that employee\'s records from another table, then aggregate).',
+-    '3. [[LOOKUP]] — pre-formatted deep records, same one-line style, when you need: full employee documents (passport & ID numbers/status, date of birth, email, home address, emergency contact), a whole attendance month, or a whole salary-sheet month:',
++    '3. [[LOOKUP]] — pre-formatted deep records, same one-line style, when you need: full employee documents (passport & ID numbers/status, date of birth, email, home address, emergency contact), a whole attendance month, a whole salary-sheet month, or a site\'s FULL uploaded-document history (every month, not just the newest ones in the snapshot):',
+     '   [[LOOKUP]] employees=PUL-2026-015,PUL-2026-003',
+     '   [[LOOKUP]] attendance=2026-10',
+     '   [[LOOKUP]] salary=2026-09',
++    '   [[LOOKUP]] site-docs=Marina Tower',
+     '4. Anything UNRELATED to this app (news, weather, sports, general knowledge, current affairs): reply with EXACTLY one directive line and nothing else:',
+     '   [[WEB: short search query]]',
+     '   The system researches the web and asks you again — then answer the user using the results.',
+diff --git a/src/lib/files/site-docs.ts b/src/lib/files/site-docs.ts
+index fa8aab0..b02c92a 100644
+--- a/src/lib/files/site-docs.ts
++++ b/src/lib/files/site-docs.ts
+@@ -183,6 +183,59 @@ async function prodList(siteId: string, months: string[]): Promise<SiteDoc[]> {
+ // Public facade
+ // ---------------------------------------------------------------------------
+ 
++/** Compact document line — everything Pebby needs to know about an uploaded
++ *  site file, without blobs or signed URLs. */
++export interface SiteDocSummary {
++  siteId: string;
++  /** 'YYYY-MM' */
++  month: string;
++  kind: SiteDocKind;
++  name: string;
++  ext: string;
++  size: number;
++  updatedAt: string;
++}
++
++/** Document summaries of EVERY site at once — powers Pebby's knowledge base
++ *  ("which media files are uploaded for each site?").
++ *
++ *  DEMO: one IndexedDB read for all sites. PROD: one bucket list per site
++ *  folder, capped to the newest `monthsBack` months per site (default 3) so
++ *  the knowledge base stays cheap to rebuild before every question. */
++export async function listAllSiteDocSummaries(
++  sites: { id: string; created_at: string }[],
++  monthsBack = 3,
++  now = new Date(),
++): Promise<SiteDocSummary[]> {
++  if (sites.length === 0) return [];
++
++  if (isDemoMode) {
++    const all = await idbTx<DemoRecord[]>('readonly', (s) => s.getAll() as IDBRequest<DemoRecord[]>);
++    const bySite = new Set(sites.map((s) => s.id));
++    return all
++      .filter((r) => bySite.has(r.siteId))
++      .map((r): SiteDocSummary => ({
++        siteId: r.siteId, month: r.month, kind: r.kind, name: r.name,
++        ext: r.ext, size: r.size, updatedAt: r.updatedAt,
++      }))
++      .sort((a, b) => b.month.localeCompare(a.month) || a.kind.localeCompare(b.kind));
++  }
++
++  if (!supabase) return [];
++  const docs = await Promise.all(sites.map(async (site) => {
++    const months = monthsSince(site.created_at, now).slice(0, Math.max(1, monthsBack));
++    const list = await prodList(site.id, months).catch(() => [] as SiteDoc[]);
++    return list;
++  }));
++  return docs
++    .flat()
++    .map((d): SiteDocSummary => ({
++      siteId: d.siteId, month: d.month, kind: d.kind, name: d.name,
++      ext: d.ext, size: d.size, updatedAt: d.updatedAt,
++    }))
++    .sort((a, b) => b.month.localeCompare(a.month) || a.kind.localeCompare(b.kind));
++}
++
+ /** All documents of one site (pass the months the page displays). */
+ export async function listSiteDocs(siteId: string, months: string[]): Promise<SiteDoc[]> {
+   if (isDemoMode) return demoList(siteId);
+-- 
+2.47.3
+

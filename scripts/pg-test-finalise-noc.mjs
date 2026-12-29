@@ -1,21 +1,29 @@
 // End-to-end validation of the NOC SQL chain on a REAL local Postgres 17.
 //
-// Covers the 20261228 lpad fix AND the 20261229 update (footer asset kind,
-// sign & seal merge, edit-after-finalise):
+// Covers the 20261228 lpad fix, the 20261229 update (footer asset kind,
+// sign & seal merge, edit-after-finalise) AND the 20261230 update (footer
+// first-of-kind auto-default restored + backfill, editable closing company
+// name):
 //   1. Boots an embedded Postgres (user space, no root needed)
 //   2. Stubs the Supabase environment (auth/storage schemas, anon+authenticated
 //      +service_role roles, supabase_realtime publication, guard functions)
-//   3. Applies supabase/schema.sql + every migration EXCEPT 20261229
+//   3. Applies supabase/schema.sql + every migration EXCEPT the 20261229 and
+//      20261230 updates (applied later, in order, so the legacy conversion and
+//      the default-less footer state can be exercised with real rows)
 //   4. Seeds a super admin, company, branch, NOC template, employee AND legacy
 //      'seal' + 'signature' assets, then issues NOC-2026-0001 WITH them
-//   5. Applies 20261229_noc_footer_signseal_editable.sql — verifying the
-//      legacy assets merge into ONE default sign_and_seal per company, the
-//      record's stamp reference carries over and the JSON exposes new keys
-//   6. Edit-after-finalise: save_noc_record on the finalised record keeps the
+//   5. Applies 20261229 — legacy assets merge into ONE default sign_and_seal
+//      per company, the record's stamp reference carries over, the JSON
+//      exposes the new keys, a footer upload lands is_default=FALSE (the bug
+//      the 20261230 update fixes)
+//   6. Applies 20261230 — the BACKFILL promotes that default-less footer, a
+//      second footer never steals the default, an explicit default demotes
+//      its sibling, and the closing company name round-trips
+//   7. Edit-after-finalise: save_noc_record on the finalised record keeps the
 //      reference + finalisation date + auto-registered site, refreshes the
 //      generated-document metadata; archived records stay locked
-//   7. A second finalisation still numbers sequentially (lpad regression)
-//   8. save_noc_company_asset accepts footer + sign_and_seal, rejects 'seal'
+//   8. A second finalisation still numbers sequentially (lpad regression)
+//      and duplicate_noc carries footer + sign & seal + closing company
 import { createRequire } from 'module';
 import { readFileSync, readdirSync, rmSync } from 'node:fs';
 
@@ -130,11 +138,14 @@ log('\n[2] supabase/schema.sql');
 await db.query(file('/home/z/my-project/supabase/schema.sql'));
 log('  schema ok');
 
-log('\n[3] all migrations except 20261229 (applied in step [6])');
+log('\n[3] all migrations except the 20261229/20261230 updates (applied in [6]/[6b])');
 const dir = '/home/z/my-project/supabase/migrations';
-const THE_UPDATE = '20261229_noc_footer_signseal_editable.sql';
+const UPDATES = [
+  '20261229_noc_footer_signseal_editable.sql',
+  '20261230_noc_footer_default_closing.sql',
+];
 const files = readdirSync(dir)
-  .filter((f) => f.endsWith('.sql') && f !== THE_UPDATE)
+  .filter((f) => f.endsWith('.sql') && !UPDATES.includes(f))
   .sort();
 for (const f of files) {
   const sql = file(`${dir}/${f}`);
@@ -256,7 +267,7 @@ const finalisedAt = r1.finalised_at;
 // 5. Apply the 20261229 update — migration + conversion checks
 // ---------------------------------------------------------------------------
 log('\n[6] apply 20261229_noc_footer_signseal_editable.sql');
-await db.query(file(`${dir}/${THE_UPDATE}`));
+await db.query(file(`${dir}/${UPDATES[0]}`));
 log('  migration ok');
 
 const { rows: convAssets } = await db.query(
@@ -300,6 +311,11 @@ check(
 // the new asset kinds now work; the old ones are refused
 const footerAsset = await saveAsset('footer', 'Tagline Footer Strip');
 check('footer asset accepted after the update', footerAsset.asset_type === 'footer');
+check(
+  'footer stored is_default=FALSE under the 20261229 writer (the missing-auto-default bug)',
+  footerAsset.is_default === false,
+  `got is_default=${footerAsset.is_default}`
+);
 const ssAsset = await saveAsset('sign_and_seal', 'Combined Stamp');
 check('sign_and_seal asset accepted after the update', ssAsset.asset_type === 'sign_and_seal');
 let oldKindRejected = null;
@@ -312,6 +328,74 @@ try {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. Apply the 20261230 update — footer default restore + closing company
+// ---------------------------------------------------------------------------
+log('\n[6b] apply 20261230_noc_footer_default_closing.sql');
+await db.query(file(`${dir}/${UPDATES[1]}`));
+log('  migration ok');
+
+// the BACKFILL promoted the default-less footer stored under the old writer
+const { rows: backfillRows } = await db.query(
+  "select is_default from public.noc_company_asset where asset_type = 'footer' and asset_name = 'Tagline Footer Strip'"
+);
+check(
+  'backfill promoted the default-less footer to default',
+  backfillRows[0]?.is_default === true,
+  `got ${backfillRows[0]?.is_default}`
+);
+
+// a second footer of the same kind must NOT steal the default
+const footer2 = await saveAsset('footer', 'Alternate Footer Strip');
+check(
+  'second footer does not steal the default',
+  footer2.is_default === false,
+  `got is_default=${footer2.is_default}`
+);
+// explicitly setting it as default demotes its sibling (one default per kind)
+await db.query(
+  'select public.save_noc_company_asset($1::jsonb)',
+  [JSON.stringify({
+    id: footer2.id,
+    company_id: co[0].id,
+    asset_type: 'footer',
+    asset_name: 'Alternate Footer Strip',
+    storage_path: 'legacy/footer.png',
+    mime_type: 'image/png',
+    is_default: true,
+    is_active: true,
+  })]
+);
+const { rows: footerDefaults } = await db.query(
+  "select asset_name from public.noc_company_asset where asset_type = 'footer' and is_default"
+);
+check(
+  'explicit default demotes the sibling (exactly one default per kind)',
+  footerDefaults.length === 1 && footerDefaults[0].asset_name === 'Alternate Footer Strip',
+  JSON.stringify(footerDefaults)
+);
+// a FIRST footer of a kind still auto-defaults (new company)
+const { rows: co2 } = await db.query("insert into public.company (name) values ('Gulf Test LLC') returning id");
+const { rows: firstFooter } = await db.query(
+  'select public.save_noc_company_asset($1::jsonb) as r',
+  [JSON.stringify({
+    company_id: co2[0].id,
+    asset_type: 'footer',
+    asset_name: 'Gulf First Footer',
+    storage_path: 'gulf/footer.png',
+    mime_type: 'image/png',
+  })]
+);
+check(
+  'FIRST footer of a kind auto-becomes the default (rule restored)',
+  firstFooter[0].r.is_default === true,
+  `got is_default=${firstFooter[0].r.is_default}`
+);
+const { rows: closingCol } = await db.query(
+  "select column_name from information_schema.columns where table_name = 'noc_record' and column_name = 'closing_company_name'"
+);
+check('closing_company_name column added', closingCol.length === 1);
+
+// ---------------------------------------------------------------------------
 // 6. EDIT AFTER FINALISE — content refresh, reference + site preserved
 // ---------------------------------------------------------------------------
 log('\n[7] edit the finalised NOC (save_noc_record on a generated record)');
@@ -319,6 +403,7 @@ const editPayload = {
   ...draftPayload,
   recipient_company: 'Al Nahda Contracting LLC',
   project_name: 'Saadiyat Village',
+  closing_company_name: 'ASM',
   footer_asset_id: footerAsset.id,
   sign_and_seal_asset_id: ssAsset.id,
 };
@@ -336,6 +421,8 @@ check('recipient + project updated', r1e.recipient_company === 'Al Nahda Contrac
   && r1e.project_name === 'Saadiyat Village');
 check('footer + sign & seal updated on the record', r1e.footer_asset_id === footerAsset.id
   && r1e.sign_and_seal_asset_id === ssAsset.id);
+check('closing company name saved on the finalised record', r1e.closing_company_name === 'ASM',
+  `got ${JSON.stringify(r1e.closing_company_name)}`);
 check('auto-registered site preserved', r1e.created_site_name === 'Saadiyat Project',
   `got ${r1e.created_site_name}`);
 
@@ -387,6 +474,7 @@ log('\n[8] second NOC → sequential reference + duplicate carries the new field
 const payload2 = {
   ...draftPayload,
   project_name: 'Yas Bay Project',
+  closing_company_name: 'GULF',
   footer_asset_id: footerAsset.id,
   sign_and_seal_asset_id: ssAsset.id,
 };
@@ -405,6 +493,16 @@ check(
   dup[0].r.status === 'draft' && dup[0].r.noc_reference === null
     && dup[0].r.footer_asset_id === footerAsset.id
     && dup[0].r.sign_and_seal_asset_id === ssAsset.id
+);
+check(
+  'finalised NOC keeps its closing company name through the json',
+  f2[0].r.closing_company_name === 'GULF',
+  `got ${JSON.stringify(f2[0].r.closing_company_name)}`
+);
+check(
+  'duplicate carries the closing company name',
+  dup[0].r.closing_company_name === 'GULF',
+  `got ${JSON.stringify(dup[0].r.closing_company_name)}`
 );
 
 // re-finalisation of an already-finalised record is still refused

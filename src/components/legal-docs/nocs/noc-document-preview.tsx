@@ -402,7 +402,9 @@ function Sheet({
           <div className="mt-auto flex items-end justify-between gap-4 pt-[3cqw] pb-[3.8cqw]">
             <div className="min-w-0 space-y-[1cqw] text-[1.76cqw] font-bold leading-none">
               <p>{renderNocText(noc.closing_content || 'Thanks & Regard', ctx)}</p>
-              <p>{noc.issuing_company_name}</p>
+              {/* the NOC's own (possibly abbreviated) company name wins —
+                  falls back to the full issuing company name */}
+              <p>{noc.closing_company_name?.trim() || noc.issuing_company_name}</p>
               {noc.signature_name && <p>{noc.signature_name}</p>}
               {noc.signature_phone && <p>{noc.signature_phone}</p>}
               {noc.signature_email && (
@@ -463,7 +465,7 @@ export function NocDocumentPreview({
   const pages = paginateNocEmployees(noc, topY, bottomY);
 
   return (
-    <div className={cn('mx-auto w-full max-w-[520px] space-y-3', className)}>
+    <div className={cn('mx-auto w-full max-w-[720px] space-y-3', className)}>
       {pages.map((employees, i) => (
         <Sheet
           key={i}

@@ -93,6 +93,9 @@ export function NocCreatePage() {
   const [subject, setSubject] = useState('NO OBJECTION CERTIFICATE');
   const [body, setBody] = useState('');
   const [closing, setClosing] = useState('Thanks & Regard');
+  /** company name printed under the closing — empty = the full issuing
+   *  company name; type an abbreviation (e.g. ASM) to print that instead */
+  const [closingCompany, setClosingCompany] = useState('');
   const [letterheadId, setLetterheadId] = useState('none');
   const [footerId, setFooterId] = useState('none');
   const [signSealId, setSignSealId] = useState('none');
@@ -164,6 +167,7 @@ export function NocCreatePage() {
       setSubject('NO OBJECTION CERTIFICATE');
       setBody('');
       setClosing('Thanks & Regard');
+      setClosingCompany('');
       setLetterheadId('none');
       setFooterId('none');
       setSignSealId('none');
@@ -194,6 +198,7 @@ export function NocCreatePage() {
         setSubject(rec.subject || 'NO OBJECTION CERTIFICATE');
         setBody(rec.body_content);
         setClosing(rec.closing_content || 'Thanks & Regard');
+        setClosingCompany(rec.closing_company_name ?? '');
         setLetterheadId(rec.letterhead_asset_id ?? 'none');
         setFooterId(rec.footer_asset_id ?? 'none');
         setSignSealId(rec.sign_and_seal_asset_id ?? 'none');
@@ -333,6 +338,7 @@ export function NocCreatePage() {
     subject,
     body_content: body,
     closing_content: closing,
+    closing_company_name: closingCompany.trim() || null,
     letterhead_asset_id: letterheadId !== 'none' ? letterheadId : null,
     footer_asset_id: footerId !== 'none' ? footerId : null,
     sign_and_seal_asset_id: signSealId !== 'none' ? signSealId : null,
@@ -357,7 +363,7 @@ export function NocCreatePage() {
     created_at: '',
     updated_at: '',
   }), [companyId, companies, templates, templateId, recipient, poBox, location, project, branchId,
-    branches, nocDate, subject, body, closing, letterheadId, footerId, signSealId, signatoryName,
+    branches, nocDate, subject, body, closing, closingCompany, letterheadId, footerId, signSealId, signatoryName,
     signatoryPhone, signatoryEmail, selected, editStatus, editReference]);
 
   const buildInput = (): NocRecordInput => ({
@@ -372,6 +378,7 @@ export function NocCreatePage() {
     subject,
     body_content: body,
     closing_content: closing,
+    closing_company_name: closingCompany.trim() || null,
     letterhead_asset_id: letterheadId !== 'none' ? letterheadId : null,
     footer_asset_id: footerId !== 'none' ? footerId : null,
     sign_and_seal_asset_id: signSealId !== 'none' ? signSealId : null,
@@ -482,7 +489,7 @@ export function NocCreatePage() {
         </div>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_520px] 2xl:grid-cols-[minmax(0,1fr)_640px]">
         {/* ------------------------------- form column ------------------------------ */}
         <div className="space-y-4">
           {/* step 1 — issuing company */}
@@ -705,7 +712,7 @@ export function NocCreatePage() {
 
           {/* content editor */}
           <Section icon={<FileText size={15} aria-hidden />} title="Document content"
-            sub={`Subject, declaration and closing for this NOC — placeholders like {{"{{project_name}}"}} fill automatically (date prints as ${formatNocDate(nocDate) || 'DD-MM-YYYY'}).`}>
+            sub={`Subject, declaration and closing for this NOC — placeholders like {{"{{project_name}}"}} fill automatically (date prints as ${formatNocDate(nocDate) || 'DD-MM-YYYY'}). Wrap any text in {{"{{…}}"}} to print it BOLD.`}>
             <div className="space-y-1.5">
               <Label htmlFor="noc-subject">Subject *</Label>
               <Input id="noc-subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
@@ -713,7 +720,7 @@ export function NocCreatePage() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="noc-body">Declaration *</Label>
-                <span className="text-[11px] text-muted-foreground">tap a placeholder to insert</span>
+                <span className="text-[11px] text-muted-foreground">tap a placeholder to insert · {"{{text}} prints bold"}</span>
               </div>
               <Textarea
                 ref={bodyRef}
@@ -738,9 +745,23 @@ export function NocCreatePage() {
                 ))}
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="noc-closing">Closing</Label>
-              <Input id="noc-closing" value={closing} onChange={(e) => setClosing(e.target.value)} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="noc-closing">Closing</Label>
+                <Input id="noc-closing" value={closing} onChange={(e) => setClosing(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="noc-closing-company">Company name in the closing</Label>
+                <Input
+                  id="noc-closing-company"
+                  value={closingCompany}
+                  onChange={(e) => setClosingCompany(e.target.value)}
+                  placeholder={companies.find((c) => c.id === companyId)?.name ?? 'Issuing company name'}
+                />
+              </div>
+              <p className="text-[11px] leading-snug text-muted-foreground sm:col-span-2">
+                Leave the company name empty to print the full issuing company name — type an abbreviation (e.g. ASM) to print that instead under the closing.
+              </p>
             </div>
             {/* live rendered body preview (placeholders resolved — the
                 {{company_name}} token and the literal company name print BOLD,

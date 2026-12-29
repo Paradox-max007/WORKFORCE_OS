@@ -371,10 +371,13 @@ export async function generateNocPdf(
 
   const signatoryName = noc.signature_name || null;
   const closing = renderNocText(noc.closing_content || 'Thanks & Regard', ctx);
+  // the company line under the closing — the NOC's own (possibly abbreviated)
+  // name wins, falling back to the full issuing company name
+  const closingCompany = noc.closing_company_name?.trim() || noc.issuing_company_name || ctx.issuing_company;
   const lineGap = 5.2;
   const lines = [
     closing,
-    noc.issuing_company_name || ctx.issuing_company,
+    closingCompany,
     signatoryName,
     noc.signature_phone,
     noc.signature_email,

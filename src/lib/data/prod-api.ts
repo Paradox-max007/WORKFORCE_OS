@@ -121,6 +121,7 @@ function nocPayload(input: NocRecordInput): Record<string, unknown> {
     subject: input.subject,
     body_content: input.body_content,
     closing_content: input.closing_content ?? null,
+    closing_company_name: input.closing_company_name ?? null,
     letterhead_asset_id: input.letterhead_asset_id ?? null,
     footer_asset_id: input.footer_asset_id ?? null,
     sign_and_seal_asset_id: input.sign_and_seal_asset_id ?? null,

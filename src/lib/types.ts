@@ -941,6 +941,10 @@ export interface NocRecord {
   subject: string;
   body_content: string;
   closing_content: string;
+  /** company name printed under the closing ("Thanks & Regard" block) —
+   *  null = the full issuing company name. Set it to print an abbreviation
+   *  (e.g. "ASM" instead of "ASM Contracting LLC"). */
+  closing_company_name: string | null;
   letterhead_asset_id: string | null;
   /** footer artwork (bottom band of every soft-copy page) — null = built-in
    *  footer bar / the letterhead artwork governs */
@@ -977,6 +981,8 @@ export interface NocRecordInput {
   subject: string;
   body_content: string;
   closing_content?: string | null;
+  /** company name printed under the closing — null/empty = issuing company */
+  closing_company_name?: string | null;
   letterhead_asset_id?: string | null;
   footer_asset_id?: string | null;
   sign_and_seal_asset_id?: string | null;

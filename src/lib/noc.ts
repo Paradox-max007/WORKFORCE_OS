@@ -28,7 +28,7 @@ export const NOC_PLACEHOLDERS: readonly NocPlaceholder[] = [
   { token: '{{recipient_location}}', label: 'Recipient location', description: 'City / country of the recipient' },
   { token: '{{project_name}}', label: 'Project name', description: 'The project / site the workers deploy to' },
   { token: '{{issuing_company}}', label: 'Issuing company', description: 'The company issuing the NOC (plain text)' },
-  { token: '{{company_name}}', label: 'Company name (bold)', description: 'The issuing company name — printed in BOLD, like the reference letter' },
+  { token: '{{company_name}}', label: 'Company name (bold)', description: 'The issuing company name — printed in BOLD, like the reference letter. Tip: wrap ANY text in {{…}} to print that text bold.' },
   { token: '{{signatory_name}}', label: 'Signatory name', description: 'Authorised signatory' },
   { token: '{{signatory_phone}}', label: 'Contact number', description: "Signatory's phone number" },
   { token: '{{signatory_email}}', label: 'Email', description: "Signatory's email address" },
@@ -80,20 +80,25 @@ export function nocPlaceholderContext(noc: {
   };
 }
 
-/** Replace every {{token}} with its context value (unknown tokens are left
- *  untouched so custom text like "{{note}}" survives editing). {{company_name}}
- *  is an alias of {{issuing_company}} that additionally prints BOLD — see
- *  nocBodySegments(). */
+/** Resolve every {{token}} with its context value. Known tokens (spaces
+ *  fold to underscores — {{company name}} == {{company_name}}) resolve to
+ *  their value; {{company_name}} additionally prints BOLD via
+ *  nocBodySegments(). Any OTHER {{…}} run is a user-made BOLD marker: the
+ *  braces come off and the wrapped text prints bold (e.g. {{M/s ARABIAN
+ *  SHIELD A/C. UNITS FIX. CONT.}} → the name, bold). */
 export function renderNocText(text: string, ctx: NocPlaceholderContext): string {
   if (!text) return '';
-  return text.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (match, key: string) => {
-    const k = key.toLowerCase();
+  return text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, key: string) => {
+    const k = key.toLowerCase().replace(/\s+/g, '_');
     if (k === 'company_name') {
       const value = ctx.issuing_company;
-      return value == null || value === '' ? match : value;
+      return value == null || value === '' ? key : value;
     }
-    const value = ctx[k as keyof NocPlaceholderContext];
-    return value == null || value === '' ? match : value;
+    if (Object.prototype.hasOwnProperty.call(ctx, k)) {
+      const value = ctx[k as keyof NocPlaceholderContext];
+      if (value != null && value !== '') return value;
+    }
+    return key; // unknown {{…}} → the wrapped text itself (bold in nocBodySegments)
   });
 }
 
@@ -139,25 +144,30 @@ export function splitBoldSegments(text: string, boldNeedle: string | null | unde
 const BOLD_MARK_START = '\u0001';
 const BOLD_MARK_END = '\u0002';
 
-/** Resolve placeholders like renderNocText(), but wrap every {{company_name}}
- *  substitution in bold markers so the splitter can emphasise exactly those
- *  runs. */
+/** Resolve placeholders like renderNocText(), but wrap every BOLD run — the
+ *  {{company_name}} substitution AND every user-made {{…}} bold marker — in
+ *  sentinel markers so the splitter can emphasise exactly those runs. */
 function renderNocTextMarked(text: string, ctx: NocPlaceholderContext): string {
   if (!text) return '';
-  return text.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (match, key: string) => {
-    const k = key.toLowerCase();
+  return text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, key: string) => {
+    const k = key.toLowerCase().replace(/\s+/g, '_');
     if (k === 'company_name') {
       const value = ctx.issuing_company;
-      return value == null || value === '' ? match : `${BOLD_MARK_START}${value}${BOLD_MARK_END}`;
+      return value == null || value === '' ? `${BOLD_MARK_START}${key}${BOLD_MARK_END}` : `${BOLD_MARK_START}${value}${BOLD_MARK_END}`;
     }
-    const value = ctx[k as keyof NocPlaceholderContext];
-    return value == null || value === '' ? match : value;
+    if (Object.prototype.hasOwnProperty.call(ctx, k)) {
+      const value = ctx[k as keyof NocPlaceholderContext];
+      if (value != null && value !== '') return value;
+    }
+    return `${BOLD_MARK_START}${key}${BOLD_MARK_END}`; // user bold marker
   });
 }
 
 /** The declaration paragraph's full bold pipeline — ONE function shared by
  *  the jsPDF engine and the HTML live preview so both print identically:
- *   1. resolve the {{placeholders}}, wrapping {{company_name}} in markers,
+ *   1. resolve the {{placeholders}}, wrapping every BOLD run — the
+ *      {{company_name}} substitution and every user-made {{…}} marker — in
+ *      sentinels,
  *   2. split the text into runs — marked runs are BOLD,
  *   3. inside the plain runs, every literal occurrence of the issuing
  *      company name is bolded too (the reference letter's emphasis), so

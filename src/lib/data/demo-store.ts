@@ -488,12 +488,39 @@ export function buildDemoSignAndSeal(companyName: string): string | null {
   return canvas.toDataURL('image/png');
 }
 
+/** Draw a wide footer band strip — the bottom-of-page twin of the
+ *  letterhead: company name + a tagline between two rules. */
+export function buildDemoFooter(companyName: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const W = 1680, H = 230;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#111111';
+  g.lineWidth = 4;
+  g.beginPath(); g.moveTo(10, 8); g.lineTo(W - 10, 8); g.stroke();
+  g.lineWidth = 2;
+  g.beginPath(); g.moveTo(10, H - 8); g.lineTo(W - 10, H - 8); g.stroke();
+  g.fillStyle = '#111111';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = 'bold 54px Helvetica, Arial, sans-serif';
+  g.fillText(companyName.toUpperCase(), W / 2, 78);
+  g.font = 'italic 34px Helvetica, Arial, sans-serif';
+  g.fillStyle = '#374151';
+  g.fillText('Combination of Skills, Strength, Life & Ethics', W / 2, 152);
+  return canvas.toDataURL('image/png');
+}
+
 /** Default per-company branding assets for the demo. ASM Contracting LLC
  *  (the reference-letter restyle showcase) stores NO letterhead — its soft
  *  copy carries the BUILT-IN vector letterhead from lib/noc-letterhead.ts. */
 export function defaultNocAssetsForCompany(
   company: Company,
-  opts?: { withoutLetterhead?: boolean },
+  opts?: { withoutLetterhead?: boolean; withoutFooter?: boolean },
 ): NocCompanyAsset[] {
   const t = nowISO();
   const mk = (
@@ -512,6 +539,9 @@ export function defaultNocAssetsForCompany(
   return [
     ...(opts?.withoutLetterhead ? [] : [
       mk('letterhead', `${company.name} — Letterhead`, buildDemoLetterhead(company.name), true),
+    ]),
+    ...(opts?.withoutFooter ? [] : [
+      mk('footer', `${company.name} — Footer`, buildDemoFooter(company.name), true),
     ]),
     mk('sign_and_seal', `${company.name} — Sign & Seal`, buildDemoSignAndSeal(company.name), true),
   ];
@@ -554,6 +584,7 @@ export function buildAsmDemoNoc(
     subject: template?.subject ?? 'NO OBJECTION CERTIFICATE',
     body_content: template?.body_content ?? NOC_DEFAULT_BODY,
     closing_content: template?.closing_content ?? NOC_DEFAULT_CLOSING,
+    closing_company_name: null, // → the full issuing company name
     letterhead_asset_id: null, // → the built-in letterhead in soft copy
     footer_asset_id: null,     // → the built-in footer bar in soft copy
     sign_and_seal_asset_id: branding?.signAndSealAssetId ?? null,
@@ -1678,7 +1709,7 @@ function seedDB(): DemoDB {
   // gets the defaults; Arabian Shield a second letterhead so "multiple
   // letterheads per company" is demoable
   db.nocAssets = [
-    ...defaultNocAssetsForCompany(asm, { withoutLetterhead: true }),
+    ...defaultNocAssetsForCompany(asm, { withoutLetterhead: true, withoutFooter: true }),
     ...defaultNocAssetsForCompany(arabianShield),
     ...defaultNocAssetsForCompany(gulfContracting),
     ...defaultNocAssetsForCompany(emiratesFacilities),
@@ -1738,6 +1769,7 @@ function seedDB(): DemoDB {
       subject: template.subject,
       body_content: template.body_content,
       closing_content: template.closing_content,
+      closing_company_name: null,
       letterhead_asset_id: lh?.id ?? null,
       footer_asset_id: null,
       sign_and_seal_asset_id: signSeal?.id ?? null,
@@ -1947,6 +1979,7 @@ function loadDB(): DemoDB {
             r.sign_and_seal_asset_id = legacySig ?? legacySeal ?? null;
           }
           if (r.footer_asset_id === undefined) r.footer_asset_id = null;
+          if (r.closing_company_name === undefined) r.closing_company_name = null;
           delete legacy.seal_asset_id;
           delete legacy.signature_asset_id;
         });
@@ -1971,7 +2004,7 @@ function loadDB(): DemoDB {
           parsed.companies = [asmHeal, ...(parsed.companies ?? [])];
         }
         if (!parsed.nocAssets.some((a) => a.company_id === asmHeal.id)) {
-          parsed.nocAssets.push(...defaultNocAssetsForCompany(asmHeal, { withoutLetterhead: true }));
+          parsed.nocAssets.push(...defaultNocAssetsForCompany(asmHeal, { withoutLetterhead: true, withoutFooter: true }));
         }
         // every company missing its branding set gets the defaults (older
         // databases keep whatever assets they already stored) — ASM keeps its
@@ -1981,6 +2014,7 @@ function loadDB(): DemoDB {
           const add: NocCompanyAsset[] = [];
           const defaults = defaultNocAssetsForCompany(c);
           if (c.name !== asmName && !has('letterhead')) add.push(...defaults.filter((a) => a.asset_type === 'letterhead'));
+          if (c.name !== asmName && !has('footer')) add.push(...defaults.filter((a) => a.asset_type === 'footer'));
           if (!has('sign_and_seal')) add.push(...defaults.filter((a) => a.asset_type === 'sign_and_seal'));
           parsed.nocAssets!.push(...add);
         });

@@ -4065,6 +4065,7 @@ export const demoApi = {
       subject: '',
       body_content: '',
       closing_content: 'Thanks & Regards',
+      closing_company_name: null,
       letterhead_asset_id: null,
       footer_asset_id: null,
       sign_and_seal_asset_id: null,
@@ -4094,6 +4095,7 @@ export const demoApi = {
     base.subject = (input.subject ?? '').trim();
     base.body_content = (input.body_content ?? '').trim();
     base.closing_content = (input.closing_content ?? '').trim() || 'Thanks & Regards';
+    base.closing_company_name = text(input.closing_company_name);
     base.letterhead_asset_id = input.letterhead_asset_id ?? null;
     base.footer_asset_id = input.footer_asset_id ?? null;
     base.sign_and_seal_asset_id = input.sign_and_seal_asset_id ?? null;
@@ -4176,6 +4178,7 @@ export const demoApi = {
       subject: existing.subject,
       body_content: existing.body_content,
       closing_content: existing.closing_content,
+      closing_company_name: existing.closing_company_name,
       letterhead_asset_id: existing.letterhead_asset_id,
       footer_asset_id: existing.footer_asset_id,
       sign_and_seal_asset_id: existing.sign_and_seal_asset_id,

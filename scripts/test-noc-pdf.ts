@@ -42,6 +42,7 @@ const base: NocRecord = {
   body_content:
     'We would like the following workers of our organization to work with your company. Our company takes full responsibility for our workers as regards to their salary, welfare and any other requirements. In case of any injury or untoward incident at site we M/s {{issuing_company}}, take all Liabilities & Claims and take full responsibility for our workers.',
   closing_content: 'Thanks & Regard',
+  closing_company_name: null,
   letterhead_asset_id: null,
   footer_asset_id: null,
   sign_and_seal_asset_id: null,
@@ -87,7 +88,23 @@ async function main() {
   );
   writeFileSync('/tmp/nocpdf/out_asm_hard.pdf', Buffer.from(hardDoc.output('arraybuffer')));
 
-  console.log('PDFs written: out_asm_soft.pdf, out_many_soft.pdf, out_asm_hard.pdf');
+  // 4) user bold marker + abbreviated closing company — {{M/s ARABIAN
+  //    SHIELD…}} must print WITHOUT braces (bold run) and the closing block
+  //    carries the abbreviation instead of the full company name
+  const boldDoc = await generateNocPdf(
+    {
+      ...base,
+      body_content:
+        'In case of any injury or untoward incident at site we {{M/s ARABIAN SHIELD A/C. UNITS FIX. CONT.}}, take all Liabilities & Claims and take full responsibility for our workers.',
+      closing_company_name: 'ASM',
+      employees: [mkEmp(50)],
+    },
+    'with_letterhead',
+    {},
+  );
+  writeFileSync('/tmp/nocpdf/out_bold_marker.pdf', Buffer.from(boldDoc.output('arraybuffer')));
+
+  console.log('PDFs written: out_asm_soft.pdf, out_many_soft.pdf, out_asm_hard.pdf, out_bold_marker.pdf');
 }
 
 void main();

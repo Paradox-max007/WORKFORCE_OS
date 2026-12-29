@@ -24,12 +24,36 @@ HEADER = '''-- =================================================================
 --   • get_site_settings / update_site_settings carry the two new values
 --     (validated: hours 1–99999, months 1–60).
 --
+-- COLUMN GUARDS: the settings functions below reference EVERY column of
+-- site_settings. Databases with a partial migration history may lack some
+-- (e.g. a hosted DB that never ran 20261127b has no uniform_renewal_months —
+-- the functions then fail at runtime with
+-- 'column "uniform_renewal_months" of relation "site_settings" does not
+-- exist'). Every column the functions reference is (re-)asserted
+-- idempotently below, so this migration is safe on ANY database state.
+--
 -- Fully idempotent — safe to run any number of times.
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
--- 1. the two settings columns (defaults = the historical hardcoded rule)
+-- 1. the settings columns — guards first, then the two NEW qualification
+--    columns (defaults = the historical hardcoded rule)
 -- ---------------------------------------------------------------------------
+-- 1a. columns earlier migrations may not have added (guards)
+alter table public.site_settings
+  add column if not exists uniform_renewal_months int not null default 6;
+alter table public.site_settings
+  add column if not exists notif_icp_expiry_enabled boolean not null default true;
+alter table public.site_settings
+  add column if not exists notif_camp_rent_enabled boolean not null default true;
+
+do $$ begin
+  alter table public.site_settings
+    add constraint uniform_renewal_months_range
+    check (uniform_renewal_months between 1 and 60);
+exception when duplicate_object then null; end $$;
+
+-- 1b. the qualification rule
 alter table public.site_settings
   add column if not exists salary_qualification_hours int not null default 1000;
 alter table public.site_settings
@@ -45,6 +69,8 @@ do $$ begin
     add constraint site_settings_qual_months_range check (salary_qualification_months between 1 and 60);
 exception when duplicate_object then null; end $$;
 
+comment on column public.site_settings.uniform_renewal_months is
+  'how many MONTHS a uniform / material issue lasts before renewal (20261127b; guarded here for partial migration histories)';
 comment on column public.site_settings.salary_qualification_hours is
   'lifetime working hours at which an employee qualifies for the experienced rate (Site Settings → Salary Qualification)';
 comment on column public.site_settings.salary_qualification_months is

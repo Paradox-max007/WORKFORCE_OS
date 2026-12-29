@@ -120,6 +120,18 @@ grant execute on function public.mark_camp_rent_paid(uuid, date) to authenticate
 -- ---------------------------------------------------------------------------
 -- 4. site_settings — the two popup switches (default ON)
 -- ---------------------------------------------------------------------------
+-- GUARD: uniform_renewal_months ships in 20261127b; databases that skipped
+-- that migration lack the column, and the functions recreated below reference
+-- it (runtime error: column "uniform_renewal_months" of relation
+-- "site_settings" does not exist). Add it idempotently first.
+alter table public.site_settings
+  add column if not exists uniform_renewal_months int not null default 6;
+do $$ begin
+  alter table public.site_settings
+    add constraint uniform_renewal_months_range
+    check (uniform_renewal_months between 1 and 60);
+exception when duplicate_object then null; end $$;
+
 alter table public.site_settings
   add column if not exists notif_icp_expiry_enabled boolean not null default true;
 alter table public.site_settings

@@ -1,0 +1,23 @@
+-- ============================================================================
+-- 20270102a — Camp table streams UPDATE events (rent due-date reactivity)
+-- ----------------------------------------------------------------------------
+-- SYMPTOM: adding a rent due date (update_camp) or marking rent paid
+-- (mark_camp_rent_paid) only appeared after a manual page refresh.
+--
+-- ROOT CAUSE: with row-level security enabled and the DEFAULT replica
+-- identity, Supabase Realtime cannot evaluate the OLD row's visibility and
+-- simply DROPS UPDATE/DELETE postgres_changes events. The camp table was in
+-- the supabase_realtime publication but never got `replica identity full`
+-- (unlike employee / uniform_registry / uniform_material — see the note in
+-- schema.sql section 14), so every camp UPDATE was silently swallowed and
+-- pages watching `useRealtimeVersion(['camp'])` never re-fetched.
+--
+-- FIX: replica identity full on public.camp — camp UPDATE/DELETE events now
+-- stream, and editing a due date / marking rent paid updates the Camps page,
+-- the rent chips and the hourly popup live (the app also fires a local
+-- own-write notification, so it refreshes even when realtime delivery lags).
+--
+-- Idempotent — safe to run any number of times.
+-- ============================================================================
+
+alter table public.camp replica identity full;

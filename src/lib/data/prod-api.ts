@@ -663,6 +663,8 @@ export const prodApi = {
       p_rent_due_date: rentDueDate,
     });
     assertOk(error);
+    // own-write refresh — never wait for the realtime round-trip (20270102a)
+    notifyLocal(['camp']);
     return data as unknown as Camp;
   },
 
@@ -677,6 +679,9 @@ export const prodApi = {
       p_rent_due_date: input.rent_due_date ?? null,
     });
     assertOk(error);
+    // own-write refresh — the rent chip / popup must update IMMEDIATELY,
+    // even when the realtime event lags (20270102a)
+    notifyLocal(['camp']);
     return data as unknown as Camp;
   },
 
@@ -688,12 +693,16 @@ export const prodApi = {
       p_id: campId, p_next_due_date: nextDueDate,
     });
     assertOk(error);
+    // own-write refresh — the rent chip / popup must update IMMEDIATELY,
+    // even when the realtime event lags (20270102a)
+    notifyLocal(['camp']);
     return data as unknown as Camp;
   },
 
   async deleteCamp(id: string): Promise<void> {
     const { error } = await sb().rpc('delete_camp', { p_id: id });
     assertOk(error);
+    notifyLocal(['camp', 'employee']);
   },
 
   // ---- companies (manpower companies — own table) ------------------------------
@@ -799,7 +808,7 @@ export const prodApi = {
     // the same round trip.
     const [empRes, leaveRes] = await Promise.all([
       sb().from('employee')
-        .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
+        .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), supervisor_site:supervisor_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
         .in('status', ['active', 'pending_deletion'])
         .order('created_at'),
       sb().from('leave_request')
@@ -812,7 +821,8 @@ export const prodApi = {
     const approvedLeaves = (leaveRes.data ?? []) as unknown as LeaveLike[];
     return ((empRes.data ?? []) as unknown as {
       branch: { name: string } | null;
-      site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null; camp: { name: string } | null;
+      site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null;
+      supervisor_site: { name: string } | null; camp: { name: string } | null;
       trade: { name: string } | null; card_type: { name: string } | null;
       [k: string]: unknown;
     }[]).map((row) => ({
@@ -825,6 +835,7 @@ export const prodApi = {
       site_name: row.site?.name ?? null,
       branch_name: row.branch?.name ?? row.site?.branch?.name ?? null,
       leader_site_name: row.leader_site?.name ?? null,
+      supervisor_site_name: row.supervisor_site?.name ?? null,
       camp_name: row.camp?.name ?? null,
       trade_name: row.trade?.name ?? null,
       card_type_name: row.card_type?.name ?? null,
@@ -843,13 +854,14 @@ export const prodApi = {
    *  All past records remain available and restorable. */
   async listCancelledEmployees(): Promise<EmployeeVM[]> {
     const { data, error } = await sb().from('employee')
-      .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
+      .select('*, branch:branch_id(name), site:current_site_id(name, branch:branch_id(name)), leader_site:team_leader_site_id(name), supervisor_site:supervisor_site_id(name), camp:camp_id(name), trade:trade_id(name), card_type:card_type_id(name)')
       .in('status', ['cancelled', 'deleted'])
       .order('updated_at', { ascending: false });
     assertOk(error);
     return ((data ?? []) as unknown as {
       branch: { name: string } | null;
-      site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null; camp: { name: string } | null;
+      site: { name: string; branch: { name: string } | null } | null; leader_site: { name: string } | null;
+      supervisor_site: { name: string } | null; camp: { name: string } | null;
       trade: { name: string } | null; card_type: { name: string } | null;
       [k: string]: unknown;
     }[]).map((row) => ({
@@ -857,6 +869,7 @@ export const prodApi = {
       site_name: row.site?.name ?? null,
       branch_name: row.branch?.name ?? row.site?.branch?.name ?? null,
       leader_site_name: row.leader_site?.name ?? null,
+      supervisor_site_name: row.supervisor_site?.name ?? null,
       camp_name: row.camp?.name ?? null,
       trade_name: row.trade?.name ?? null,
       card_type_name: row.card_type?.name ?? null,
@@ -932,6 +945,7 @@ export const prodApi = {
       site_name: null,
       branch_name: null,
       leader_site_name: null,
+      supervisor_site_name: null,
     };
   },
 
@@ -951,6 +965,7 @@ export const prodApi = {
       site_name: null,
       branch_name: null,
       leader_site_name: null,
+      supervisor_site_name: null,
     };
   },
 
@@ -1686,6 +1701,8 @@ export const prodApi = {
         notif_camp_rent_enabled: row.notif_camp_rent_enabled === undefined
           ? DEFAULT_SITE_SETTINGS.notif_camp_rent_enabled
           : Boolean(row.notif_camp_rent_enabled),
+        salary_qualification_hours: Number(row.salary_qualification_hours ?? DEFAULT_SITE_SETTINGS.salary_qualification_hours),
+        salary_qualification_months: Number(row.salary_qualification_months ?? DEFAULT_SITE_SETTINGS.salary_qualification_months),
         updated_at: (row.updated_at as string | null) ?? null,
         updated_by_name: (row.updated_by_name as string | null) ?? null,
       };
@@ -1711,6 +1728,8 @@ export const prodApi = {
       p_uniform_renewal_months: input.uniform_renewal_months ?? null,
       p_notif_icp_expiry_enabled: input.notif_icp_expiry_enabled ?? null,
       p_notif_camp_rent_enabled: input.notif_camp_rent_enabled ?? null,
+      p_salary_qualification_hours: input.salary_qualification_hours ?? null,
+      p_salary_qualification_months: input.salary_qualification_months ?? null,
     });
     assertOk(error);
     const row = (data ?? {}) as Record<string, unknown>;
@@ -1731,6 +1750,8 @@ export const prodApi = {
       notif_camp_rent_enabled: row.notif_camp_rent_enabled === undefined
         ? DEFAULT_SITE_SETTINGS.notif_camp_rent_enabled
         : Boolean(row.notif_camp_rent_enabled),
+      salary_qualification_hours: Number(row.salary_qualification_hours ?? DEFAULT_SITE_SETTINGS.salary_qualification_hours),
+      salary_qualification_months: Number(row.salary_qualification_months ?? DEFAULT_SITE_SETTINGS.salary_qualification_months),
       updated_at: (row.updated_at as string | null) ?? null,
       updated_by_name: (row.updated_by_name as string | null) ?? null,
     };

@@ -277,6 +277,7 @@ function employeeLine(e: EmployeeVM, extra = ''): string {
   bits.push(e.site_name ? `site: ${e.site_name}` : 'site: none (idle)');
   if (e.camp_name) bits.push(`camp: ${e.camp_name}${e.camp_block ? ` ${e.camp_block}-${e.camp_room ?? '?'}` : ''}`);
   if (e.is_team_leader) bits.push(`team leader${e.leader_site_name ? ` of ${e.leader_site_name}` : ''}`);
+  if (e.is_site_supervisor) bits.push(`site supervisor${e.supervisor_site_name ? ` of ${e.supervisor_site_name}` : ''}`);
   if (e.company_name) bits.push(`company: ${e.company_name}`);
   bits.push(`status: ${e.status.replace('_', ' ')}`);
   if (e.join_date) bits.push(`joined ${e.join_date}`);

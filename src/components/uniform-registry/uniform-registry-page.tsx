@@ -1301,17 +1301,12 @@ function EntryForm({
         previous_token_id: isRenew && renewEntry ? renewEntry.token_number : null,
       });
 
-      // Team-leader promotion: demote the old leader first, then promote the pick
+      // Team-leader promotion: promote the pick when needed. MULTIPLE team
+      // leaders per site are allowed (20270102c) — the previous leader keeps
+      // their designation, we only make sure the picked employee is one too.
       if (siteObj && leaderEmp) {
         const needsPromote = !leaderEmp.is_team_leader || leaderEmp.team_leader_site_id !== siteObj.id;
         if (needsPromote) {
-          if (currentLeader && currentLeader.id !== leaderEmp.id) {
-            await dataApi.updateEmployee(currentLeader.id, {
-              ...toEmployeeInput(currentLeader),
-              is_team_leader: false,
-              team_leader_site_id: null,
-            });
-          }
           await dataApi.updateEmployee(leaderEmp.id, {
             ...toEmployeeInput(leaderEmp),
             is_team_leader: true,
@@ -1423,7 +1418,7 @@ function EntryForm({
                   <Crown size={11} className="shrink-0 fill-amber-400 text-amber-400" />
                   {currentLeader.full_name} currently leads this site
                   {state.leaderId && state.leaderId !== currentLeader.id
-                    ? ' — picking a different employee will transfer leadership'
+                    ? ' — the pick is added as another team leader (multiple allowed)'
                     : ''}
                 </p>
               ) : (

@@ -116,6 +116,7 @@ export function generateEmployeeCvPdf(emp: EmployeeVM, asCv: boolean): jsPDF {
     : 'No camp assigned');
   kvRow('Employment Status', emp.status === 'active' ? 'Active' : emp.status === 'pending_deletion' ? 'Pending Deletion' : 'Deleted');
   kvRow('Team Leader', emp.is_team_leader ? `Yes — of ${emp.leader_site_name ?? 'a site'}` : 'No');
+  kvRow('Site Supervisor', emp.is_site_supervisor ? `Yes — of ${emp.supervisor_site_name ?? 'a site'}` : 'No');
   kvRow('Performance Rating', `${emp.rating.toFixed(1)} / 5.0`);
   y += 4;
 

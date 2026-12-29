@@ -113,6 +113,11 @@ create table if not exists public.employee (
   photo               text,                            -- base64 data-url
   is_team_leader      boolean not null default false,
   team_leader_site_id uuid references public.site(id) on delete set null,
+  -- explicit employee branch (Add / Edit Employee form — 20261219b)
+  branch_id           uuid references public.branch(id) on delete set null,
+  -- site SUPERVISOR designation (Sites page — 20270102c); multiple per site
+  is_site_supervisor  boolean not null default false,
+  supervisor_site_id  uuid references public.site(id) on delete set null,
   -- lifetime working hours = opening_hours (accumulated before PULSE started
   -- tracking attendance) + SUM(attendance.hours). Never written into the
   -- attendance table — it stays a separate, super-admin-adjustable balance.
@@ -698,6 +703,8 @@ begin
   return jsonb_build_object('site', to_jsonb(result), 'unassignedCount', unassigned_count);
 end; $$;
 
+drop function if exists public.delete_site(uuid);
+
 create or replace function public.delete_site(p_id uuid)
 returns void language plpgsql
 security definer set search_path = public
@@ -706,9 +713,10 @@ begin
   if not public.has_menu_permission('sites') then raise exception 'Access denied'; end if;
   update public.employee set current_site_id = null where current_site_id = p_id;
   update public.employee set is_team_leader = false, team_leader_site_id = null where team_leader_site_id = p_id;
+  update public.employee set is_site_supervisor = false, supervisor_site_id = null where supervisor_site_id = p_id;
   delete from public.site where id = p_id;
 end; $$;
-
+grant execute on function public.delete_site(uuid) to authenticated;
 -- ============================================================================
 -- 6z. BRANCH RPCs (regional site groups — 20261112_branches.sql)
 -- ============================================================================
@@ -2194,6 +2202,9 @@ end $$;
 alter table public.employee         replica identity full;
 alter table public.uniform_registry replica identity full;
 alter table public.uniform_material replica identity full;
+-- camp UPDATEs (rent due date / mark paid) must stream too — without this,
+-- Realtime DROPS camp UPDATE events and the Camps page waits for a refresh
+alter table public.camp              replica identity full;
 -- (payroll_employee is created in the Payroll section below, medicine +
 -- medicine_record in the Medicine Registry section — their replica identity
 -- alters live next to their DDL)
@@ -2450,6 +2461,9 @@ create table if not exists public.site_settings (
   -- popup alert switches (20261231) — ICP expiry + camp rent are independent
   notif_icp_expiry_enabled boolean not null default true,
   notif_camp_rent_enabled boolean not null default true,
+  -- experienced (qualified) rate rule (20270102b) — Site Settings page
+  salary_qualification_hours int not null default 1000 check (salary_qualification_hours between 1 and 99999),
+  salary_qualification_months int not null default 6 check (salary_qualification_months between 1 and 60),
   updated_at   timestamptz,
   updated_by   uuid
 );
@@ -2572,12 +2586,38 @@ $$;
 --    Opening balance counts toward the 1,000 hours; >= 1,000 opening hours
 --    qualifies from the employment start date.
 -- ---------------------------------------------------------------------------
+
+-- ---------------------------------------------------------------------------
+-- Configurable salary qualification rule (20270102b) — the experienced
+-- (qualified) rate applies at salary_qualification_hours lifetime hours OR
+-- salary_qualification_months months of employment (Site Settings page).
+-- ---------------------------------------------------------------------------
+create or replace function public.salary_qual_hours()
+returns int language sql stable
+security definer set search_path = public
+as $$
+  select coalesce(
+    (select salary_qualification_hours from public.site_settings where id = 1),
+    1000);
+$$;
+
+create or replace function public.salary_qual_months()
+returns int language sql stable
+security definer set search_path = public
+as $$
+  select coalesce(
+    (select salary_qualification_months from public.site_settings where id = 1),
+    6);
+$$;
 create or replace function public.get_employee_salary_eligibility(
   p_employee_id uuid, p_as_of date default null
 ) returns jsonb language plpgsql stable
 security definer set search_path = public
 as $$
 declare
+  -- configurable qualification rule (site_settings → Salary Qualification)
+  v_qual_hours int := public.salary_qual_hours();
+  v_qual_months int := public.salary_qual_months();
   emp record;
   v_as_of date := coalesce(p_as_of, (now() at time zone 'Asia/Dubai')::date);
   v_six_month date;
@@ -2604,9 +2644,9 @@ begin
 
   v_opening := coalesce(emp.opening_hours, 0);
 
-  -- six calendar months from employment start (Postgres clamps month-end:
-  -- Aug 31 + 6 months = Feb 28/29)
-  v_six_month := (coalesce(emp.join_date, emp.created_at::date) + interval '6 months')::date;
+  -- configured calendar months from employment start (Postgres clamps
+  -- month-end: Aug 31 + N months = clamped to the last day)
+  v_six_month := (coalesce(emp.join_date, emp.created_at::date) + make_interval(months => v_qual_months))::date;
 
   -- first date where opening + cumulative attendance hours reach the threshold
   select d, cum into v_threshold_date, v_lifetime from (
@@ -2616,7 +2656,7 @@ begin
     where a.employee_id = p_employee_id
       and not a.is_hidden and a.hours is not null and a.hours > 0
     order by a.date
-  ) t where cum >= 1000 order by d limit 1;
+  ) t where cum >= v_qual_hours order by d limit 1;
 
   select coalesce(sum(a.hours), 0) into v_tracked
   from public.attendance a
@@ -2625,8 +2665,8 @@ begin
 
   v_lifetime := round(v_opening + v_tracked, 2);
 
-  -- qualification = the EARLIER route (opening >= 1000 → from employment start)
-  if v_opening >= 1000 then
+  -- qualification = the EARLIER route (opening >= threshold → from employment start)
+  if v_opening >= v_qual_hours then
     v_qual_date := coalesce(emp.join_date, emp.created_at::date);
     v_reason := 'opening_balance';
   else
@@ -2658,10 +2698,10 @@ begin
     'tracked_hours',      round(v_tracked, 2),
     'lifetime_hours',     v_lifetime,
     'six_month_date',     v_six_month,
-    'threshold_hours',    1000,
+    'threshold_hours',    v_qual_hours,
     'threshold_date',     v_threshold_date,
-    'hours_to_threshold', greatest(0, round(1000 - v_lifetime, 2)),
-    'progress_percent',   least(100, round(100.0 * v_lifetime / 1000, 1)),
+    'hours_to_threshold', greatest(0, round(v_qual_hours - v_lifetime, 2)),
+    'progress_percent',   least(100, round(100.0 * v_lifetime / v_qual_hours, 1)),
     'qualified',          v_qual_date is not null and v_as_of >= v_qual_date,
     'qualification_date', v_qual_date,
     'qualification_reason', v_reason,
@@ -2674,7 +2714,6 @@ begin
     'current_rate',       v_current_rate
   );
 end; $$;
-
 -- Assignment history for one employee (newest first).
 create or replace function public.get_employee_salary_history(p_employee_id uuid)
 returns jsonb language plpgsql stable
@@ -3639,6 +3678,7 @@ end; $$;
 -- 10. WIRE TRADES INTO create_employee / update_employee
 --     (first assignment from the join date; changes close the old assignment)
 -- ---------------------------------------------------------------------------
+-- 2a. create_employee
 create or replace function public.create_employee(p_employee jsonb)
 returns public.employee language plpgsql
 security definer set search_path = public
@@ -3650,11 +3690,14 @@ declare result public.employee;
 declare v_payload jsonb := case when jsonb_typeof(p_employee) = 'string'
                                  then (p_employee #>> '{}')::jsonb else p_employee end;
 declare v_site uuid := nullif(v_payload->>'current_site_id','');
+declare v_branch uuid := nullif(v_payload->>'branch_id','');
 declare v_camp uuid := nullif(v_payload->>'camp_id','');
 declare v_block text := nullif(btrim(coalesce(v_payload->>'camp_block','')), '');
 declare v_room  text := nullif(btrim(coalesce(v_payload->>'camp_room','')), '');
 declare v_leader_site uuid := nullif(v_payload->>'team_leader_site_id','');
 declare v_is_leader boolean := coalesce((v_payload->>'is_team_leader')::boolean, false);
+declare v_sup_site uuid := nullif(v_payload->>'supervisor_site_id','');
+declare v_is_sup boolean := coalesce((v_payload->>'is_site_supervisor')::boolean, false);
 -- historical opening balance: blank / missing / null → 0 (new employees)
 declare v_opening numeric := coalesce(nullif(v_payload->>'opening_hours','')::numeric, 0);
 -- manual employee ID: use it as-is; blank → auto-generate (PUL-YYYY-NNN)
@@ -3689,6 +3732,9 @@ begin
   if v_site is not null and not exists (select 1 from public.site where id = v_site and is_active) then
     raise exception 'The selected site does not exist or is inactive';
   end if;
+  if v_branch is not null and not exists (select 1 from public.branch where id = v_branch) then
+    raise exception 'The selected branch does not exist';
+  end if;
   if v_camp is not null and not exists (select 1 from public.camp where id = v_camp and is_active) then
     raise exception 'The selected camp does not exist or is inactive';
   end if;
@@ -3704,18 +3750,11 @@ begin
     raise exception 'Previous working hours are unrealistically large';
   end if;
 
-  if v_is_leader and v_leader_site is not null then
-    select * into conflicting from public.employee
-      where is_team_leader and team_leader_site_id = v_leader_site and status <> 'deleted' limit 1;
-    if conflicting.id is not null then
-      raise exception 'Another employee (%) is already the team leader of this site', conflicting.full_name;
-    end if;
-  end if;
-
   insert into public.employee (
     full_name, employee_code, nationality, date_of_birth, phone, email, address,
     emergency_contact, position, join_date, company_name, passport_number, passport_status,
-    id_number, id_status, current_site_id, rating, status, photo, is_team_leader, team_leader_site_id,
+    id_number, id_status, current_site_id, branch_id, rating, status, photo, is_team_leader, team_leader_site_id,
+    is_site_supervisor, supervisor_site_id,
     camp_id, camp_block, camp_room, opening_hours, trade_id, salary_role
   ) values (
     btrim(v_payload->>'full_name'), coalesce(v_code, public.next_employee_code()),
@@ -3725,7 +3764,9 @@ begin
     (v_payload->>'join_date')::date, nullif(v_payload->>'company_name',''),
     nullif(v_payload->>'passport_number',''), nullif(v_payload->>'passport_status',''),
     nullif(v_payload->>'id_number',''), nullif(v_payload->>'id_status',''),
-    v_site, 5.0, 'active', nullif(v_payload->>'photo',''), v_is_leader, v_leader_site, v_camp,
+    v_site, v_branch, 5.0, 'active', nullif(v_payload->>'photo',''), v_is_leader, v_leader_site,
+    v_is_sup, case when v_is_sup then v_sup_site else null end,
+    v_camp,
     v_block, v_room, round(v_opening, 2), v_trade, v_role
   ) returning * into result;
 
@@ -3738,7 +3779,7 @@ begin
 
   return result;
 end; $$;
-
+-- 2b. update_employee (missing supervisor keys keep the stored values)
 create or replace function public.update_employee(p_id uuid, p_employee jsonb, p_effective_date date default null)
 returns public.employee language plpgsql
 security definer set search_path = public
@@ -3748,11 +3789,14 @@ declare result public.employee;
 declare v_payload jsonb := case when jsonb_typeof(p_employee) = 'string'
                                  then (p_employee #>> '{}')::jsonb else p_employee end;
 declare v_site uuid := nullif(v_payload->>'current_site_id','');
+declare v_branch uuid := nullif(v_payload->>'branch_id','');
 declare v_camp uuid := nullif(v_payload->>'camp_id','');
 declare v_block text := nullif(btrim(coalesce(v_payload->>'camp_block','')), '');
 declare v_room  text := nullif(btrim(coalesce(v_payload->>'camp_room','')), '');
 declare v_leader_site uuid := nullif(v_payload->>'team_leader_site_id','');
 declare v_is_leader boolean := coalesce((v_payload->>'is_team_leader')::boolean, false);
+declare v_sup_site uuid := nullif(v_payload->>'supervisor_site_id','');
+declare v_is_sup boolean := coalesce((v_payload->>'is_site_supervisor')::boolean, false);
 declare v_opening numeric := nullif(v_payload->>'opening_hours','')::numeric;
 declare v_trade uuid := nullif(v_payload->>'trade_id','');
 declare v_role text := coalesce(nullif(v_payload->>'salary_role',''), 'standard');
@@ -3778,21 +3822,15 @@ begin
   if v_site is not null and not exists (select 1 from public.site where id = v_site and is_active) then
     raise exception 'The selected site does not exist or is inactive';
   end if;
+  if v_branch is not null and not exists (select 1 from public.branch where id = v_branch) then
+    raise exception 'The selected branch does not exist';
+  end if;
   if v_camp is not null and not exists (select 1 from public.camp where id = v_camp and is_active) then
     raise exception 'The selected camp does not exist or is inactive';
   end if;
   if v_camp is null then
     v_block := null;
     v_room := null;
-  end if;
-
-  if v_is_leader and v_leader_site is not null then
-    select * into conflicting from public.employee
-      where is_team_leader and team_leader_site_id = v_leader_site
-        and status <> 'deleted' and id <> p_id limit 1;
-    if conflicting.id is not null then
-      raise exception 'Another employee (%) is already the team leader of this site', conflicting.full_name;
-    end if;
   end if;
 
   select current_site_id, opening_hours, trade_id, salary_role
@@ -3827,12 +3865,23 @@ begin
     id_number         = nullif(v_payload->>'id_number',''),
     id_status         = nullif(v_payload->>'id_status',''),
     current_site_id   = v_site,
+    branch_id         = case when (v_payload ? 'branch_id')
+                             then nullif(v_payload->>'branch_id','')::uuid
+                             else public.employee.branch_id end,
     camp_id           = v_camp,
     camp_block        = v_block,
     camp_room         = v_room,
     photo             = nullif(v_payload->>'photo',''),
     is_team_leader    = v_is_leader,
     team_leader_site_id = case when v_is_leader then v_leader_site else null end,
+    is_site_supervisor  = case when (v_payload ? 'is_site_supervisor')
+                                then coalesce((v_payload->>'is_site_supervisor')::boolean, false)
+                                else public.employee.is_site_supervisor end,
+    supervisor_site_id  = case when (v_payload ? 'is_site_supervisor')
+                                then (case when coalesce((v_payload->>'is_site_supervisor')::boolean, false)
+                                           then nullif(v_payload->>'supervisor_site_id','')::uuid
+                                           else null end)
+                                else public.employee.supervisor_site_id end,
     opening_hours     = coalesce(round(v_opening, 2), public.employee.opening_hours),
     trade_id          = v_trade,
     salary_role       = v_role,
@@ -3853,7 +3902,6 @@ begin
 
   return result;
 end; $$;
-
 -- ---------------------------------------------------------------------------
 -- 11. DEFAULT PERMISSIONS for the two new menus (trade_management,
 --     salary_sheet): admins get NO access until a super admin grants it —
@@ -7513,7 +7561,8 @@ begin
       coalesce((select t.name from public.trades t where t.id = emp.trade_id), emp.position) as trade,
       emp.employee_code,
       (emp.is_team_leader and emp.team_leader_site_id = p_link.site_id) as is_team_leader,
-      coalesce(coalesce((select t.name from public.trades t where t.id = emp.trade_id), emp.position), '') ilike '%supervisor%'
+      ( (emp.is_site_supervisor and emp.supervisor_site_id = p_link.site_id)
+        or coalesce(coalesce((select t.name from public.trades t where t.id = emp.trade_id), emp.position), '') ilike '%supervisor%' )
         as is_supervisor,
       (select coalesce(jsonb_object_agg(to_char(a.date, 'YYYY-MM-DD'),
           case
@@ -7558,7 +7607,6 @@ begin
     'employees', v_employees,
     'totals', jsonb_build_object('hours', round(v_total_hours, 2), 'absents', v_total_absents));
 end; $$;
-
 revoke execute on function public.build_shared_sheet_snapshot(uuid) from public;
 revoke execute on function public.build_shared_sheet_snapshot(uuid) from anon;
 revoke execute on function public.build_shared_sheet_snapshot(uuid) from authenticated;
@@ -7805,6 +7853,9 @@ create or replace function public.calculate_employee_payroll(
 security definer set search_path = public
 as $$
 declare
+  -- configurable qualification rule (site_settings → Salary Qualification)
+  v_qual_hours int := public.salary_qual_hours();
+  v_qual_months int := public.salary_qual_months();
   emp record;
   v_month_start date := make_date(p_year, p_month, 1);
   v_month_end   date := (make_date(p_year, p_month, 1) + interval '1 month' - interval '1 day')::date;
@@ -7837,7 +7888,7 @@ begin
   if emp.id is null then raise exception 'Employee not found'; end if;
 
   v_opening := coalesce(emp.opening_hours, 0);
-  v_six_month := (coalesce(emp.join_date, emp.created_at::date) + interval '6 months')::date;
+  v_six_month := (coalesce(emp.join_date, emp.created_at::date) + make_interval(months => v_qual_months))::date;
   v_cum := v_opening;
 
   for r in
@@ -7855,14 +7906,14 @@ begin
     v_role     := v_assignment->>'salary_role';
 
     -- tier split at the qualification point
-    --   • whole-day qualified on/after the six-month anniversary (start of day)
-    --   • mid-record split when the 1,000-hour threshold is crossed
-    --   • already >= 1,000 cumulative (incl. opening) → qualified
-    v_day_qualified := (r.date >= v_six_month) or (v_cum >= 1000);
+    --   • whole-day qualified on/after the months anniversary (start of day)
+    --   • mid-record split when the hours threshold is crossed
+    --   • already >= threshold cumulative (incl. opening) → qualified
+    v_day_qualified := (r.date >= v_six_month) or (v_cum >= v_qual_hours);
     if v_day_qualified then
       v_b := 0; v_q := r.hours;
-    elsif v_cum + r.hours >= 1000 then
-      v_b := 1000 - v_cum;                -- hours still below the threshold
+    elsif v_cum + r.hours >= v_qual_hours then
+      v_b := v_qual_hours - v_cum;        -- hours still below the threshold
       v_q := r.hours - v_b;               -- remainder at the qualified rate
     else
       v_b := r.hours; v_q := 0;
@@ -7936,7 +7987,6 @@ begin
     'lines',                    v_lines
   );
 end; $$;
-
 -- ---------------------------------------------------------------------------
 -- 2. payroll_upsert_employee — same body as 20261104, with the snapshot
 --    columns coalesced so a NULL name can never reach the NOT NULL tables
@@ -11024,6 +11074,9 @@ returns jsonb language plpgsql volatile
 security definer set search_path = public
 as $$
 declare
+  -- configurable qualification rule (site_settings → Salary Qualification)
+  v_qual_hours int := public.salary_qual_hours();
+  v_qual_months int := public.salary_qual_months();
   v_period public.payroll_period;
   v_totals jsonb;
   v_sites jsonb := '[]'::jsonb;
@@ -11260,7 +11313,8 @@ begin
   -- page; includes the qualification fields used by the hours tooltip and the
   -- payment method (payment_type + card_type) for the new column / filter.
   -- threshold_date = first date the lifetime cumulative (opening + all
-  -- tracked attendance) reaches 1,000 h — computed chronologically.
+  -- tracked attendance) reaches the configured hours threshold — computed
+  -- chronologically.
   -- time_card_hours = Σ approved time card hours of the month (null → none
   -- entered); time_card_amount = Σ per-site (time card − attendance hours) ×
   -- rate — the difference added to the Payroll's net payable (positive) or
@@ -11319,7 +11373,7 @@ begin
     'paid_by_name', (select coalesce(name, email) from public.profiles where id = pe.paid_by),
     'notes', pe.notes,
     'join_date', e.join_date,
-    'six_month_date', (coalesce(e.join_date, e.created_at::date) + interval '6 months')::date,
+    'six_month_date', (coalesce(e.join_date, e.created_at::date) + make_interval(months => v_qual_months))::date,
     'time_card_hours', (select round(sum(tc.time_card_hours), 2)
                         from public.payroll_time_card tc
                         where tc.payroll_period_id = v_period.id
@@ -11343,7 +11397,7 @@ begin
         where a.employee_id = pe.employee_id
           and not a.is_hidden
           and a.hours is not null and a.hours > 0
-      ) t where t.cum >= 1000),
+      ) t where t.cum >= v_qual_hours),
     'sites', (select coalesce(jsonb_agg(jsonb_build_object(
                 'site_id', s.site_id, 'site_name', s.site_name_snapshot,
                 'total_hours', s.total_hours,
@@ -11404,7 +11458,6 @@ begin
     'audit', v_audit
   );
 end; $$;
-
 -- ---------------------------------------------------------------------------
 -- 4. DATA MIGRATION — legacy carryovers become advance book records.
 --    Before this migration the carryover wrote STRAIGHT into the next

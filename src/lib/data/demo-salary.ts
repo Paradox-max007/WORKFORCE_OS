@@ -44,6 +44,21 @@ import type { DemoAdvanceRecord, DemoDB, DemoPayrollEmployee } from './demo-stor
 import { getEmployeeSiteForDate, indexRecords } from '@/lib/site-timeline';
 
 // ---------------------------------------------------------------------------
+// Configurable qualification rule (Site Settings → Salary Qualification).
+// The engine reads the thresholds from the demo settings row on every call,
+// falling back to the historical defaults (1,000 h / 6 months) — mirroring
+// the SQL salary_qual_hours() / salary_qual_months() helpers (20270102b).
+// ---------------------------------------------------------------------------
+export const qualHoursOf = (database: DemoDB): number => {
+  const v = database.siteSettings?.salary_qualification_hours;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 1 ? v : SALARY_THRESHOLD_HOURS;
+};
+export const qualMonthsOf = (database: DemoDB): number => {
+  const v = database.siteSettings?.salary_qualification_months;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 1 ? v : SALARY_THRESHOLD_MONTHS;
+};
+
+// ---------------------------------------------------------------------------
 // Date helpers (YYYY-MM-DD strings, local time)
 // ---------------------------------------------------------------------------
 export const localTodayYMD = (): string => {
@@ -141,7 +156,8 @@ export const calcEligibility = (
   if (!emp) throw new Error('Employee not found');
   const asOfDate = asOf ?? localTodayYMD();
   const join = emp.join_date ?? ymdOf(emp.created_at);
-  const sixMonthDate = addMonthsClamped(join, SALARY_THRESHOLD_MONTHS);
+  const qualHours = qualHoursOf(database);
+  const sixMonthDate = addMonthsClamped(join, qualMonthsOf(database));
   const opening = emp.opening_hours ?? 0;
 
   const records = database.attendance
@@ -153,7 +169,7 @@ export const calcEligibility = (
   let tracked = 0;
   records.forEach((a) => {
     tracked += a.hours as number;
-    if (thresholdDate == null && cum + (a.hours as number) >= SALARY_THRESHOLD_HOURS) {
+    if (thresholdDate == null && cum + (a.hours as number) >= qualHours) {
       thresholdDate = a.date;
     }
     cum += a.hours as number;
@@ -162,7 +178,7 @@ export const calcEligibility = (
 
   let qualificationDate: string | null;
   let qualificationReason: SalaryEligibility['qualification_reason'] = null;
-  if (opening >= SALARY_THRESHOLD_HOURS) {
+  if (opening >= qualHours) {
     qualificationDate = join;
     qualificationReason = 'opening_balance';
   } else {
@@ -193,10 +209,10 @@ export const calcEligibility = (
     tracked_hours: round2(tracked),
     lifetime_hours: lifetime,
     six_month_date: sixMonthDate,
-    threshold_hours: SALARY_THRESHOLD_HOURS,
+    threshold_hours: qualHours,
     threshold_date: thresholdDate,
-    hours_to_threshold: Math.max(0, round2(SALARY_THRESHOLD_HOURS - lifetime)),
-    progress_percent: Math.min(100, round2((100 * lifetime) / SALARY_THRESHOLD_HOURS)),
+    hours_to_threshold: Math.max(0, round2(qualHours - lifetime)),
+    progress_percent: Math.min(100, round2((100 * lifetime) / qualHours)),
     qualified: qualifiedNow,
     qualification_date: qualificationDate,
     qualification_reason: qualificationReason,
@@ -246,7 +262,8 @@ export const calcEmployeePayroll = (
   const start = monthStart(year, month);
   const end = monthEnd(year, month);
   const join = emp.join_date ?? ymdOf(emp.created_at);
-  const sixMonthDate = addMonthsClamped(join, SALARY_THRESHOLD_MONTHS);
+  const qualHours = qualHoursOf(database);
+  const sixMonthDate = addMonthsClamped(join, qualMonthsOf(database));
   const opening = emp.opening_hours ?? 0;
 
   const siteIndex = indexRecords(database.attendance);
@@ -273,14 +290,14 @@ export const calcEmployeePayroll = (
     const role = assignment?.salary_role ?? 'standard';
 
     // tier split at the qualification point
-    const dayQualified = a.date >= sixMonthDate || cum >= SALARY_THRESHOLD_HOURS;
+    const dayQualified = a.date >= sixMonthDate || cum >= qualHours;
     let belowHours: number;
     let qualifiedHours: number;
     if (dayQualified) {
       belowHours = 0;
       qualifiedHours = hours;
-    } else if (cum + hours >= SALARY_THRESHOLD_HOURS) {
-      belowHours = round2(SALARY_THRESHOLD_HOURS - cum);
+    } else if (cum + hours >= qualHours) {
+      belowHours = round2(qualHours - cum);
       qualifiedHours = round2(hours - belowHours);
     } else {
       belowHours = hours;
@@ -808,10 +825,12 @@ export const buildAdvanceBook = (database: DemoDB): AdvanceBookReport => {
 // Salary sheet read model (mirrors get_salary_sheet)
 // ---------------------------------------------------------------------------
 /** First date the lifetime cumulative (opening + all tracked attendance)
- *  reaches the 1,000-hour threshold — chronologically. Null = never (yet). */
+ *  reaches the CONFIGURED hours threshold (Site Settings) — chronologically.
+ *  Null = never (yet). */
 const thresholdDateOf = (database: DemoDB, employeeId: string): string | null => {
   const emp = database.employees.find((e) => e.id === employeeId);
   if (!emp) return null;
+  const qualHours = qualHoursOf(database);
   let cum = emp.opening_hours ?? 0;
   let hit: string | null = null;
   database.attendance
@@ -819,7 +838,7 @@ const thresholdDateOf = (database: DemoDB, employeeId: string): string | null =>
       && a.hours != null && (a.hours as number) > 0)
     .sort((a, b) => (a.date < b.date ? -1 : 1))
     .forEach((a) => {
-      if (hit == null && cum + (a.hours as number) >= SALARY_THRESHOLD_HOURS) hit = a.date;
+      if (hit == null && cum + (a.hours as number) >= qualHours) hit = a.date;
       cum += a.hours as number;
     });
   return hit;
@@ -1177,7 +1196,7 @@ export const buildSalarySheet = (
       manually_edited: pe.manually_edited,
       join_date: emp?.join_date ?? null,
       six_month_date: emp
-        ? addMonthsClamped(emp.join_date ?? ymdOf(emp.created_at), SALARY_THRESHOLD_MONTHS)
+        ? addMonthsClamped(emp.join_date ?? ymdOf(emp.created_at), qualMonthsOf(database))
         : null,
       threshold_date: thresholdDateOf(database, pe.employee_id),
       sites: sitesVM,

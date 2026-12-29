@@ -13,7 +13,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft, BadgeCheck, Banknote, Bell, Briefcase, CalendarCheck, ChevronLeft,
   ChevronRight, Clock3, CreditCard, Crown, Eye, FileDown, FileSignature, FileText,
-  HardHat, HeartPulse, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, Stamp, Tent,
+  HardHat, HeartPulse, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, ShieldCheck, Stamp, Tent,
   Trash2, TriangleAlert, UserRound, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -56,6 +56,7 @@ import type {
 } from '@/lib/types';
 import { useAppStore } from '@/store/app-store';
 import { useAuthStore } from '@/store/auth-store';
+import { useSettingsStore } from '@/store/settings-store';
 import { useRealtimeVersion } from '@/store/realtime';
 
 // ---------------------------------------------------------------------------
@@ -1299,10 +1300,13 @@ export function EmployeeDetailsPage() {
   const [hoursSummary, setHoursSummary] = useState<{ lifetime: number; opening: number; tracked: number } | null>(null);
   const [hoursFailed, setHoursFailed] = useState(false);
 
-  // Salary eligibility (trade, role, 1,000-hour progress, six-month milestone,
-  // applicable rate) — Q = min(join + 6 months, 1,000 lifetime hours).
+  // Salary eligibility (trade, role, hours progress, months milestone,
+  // applicable rate) — Q = min(join + N months, H lifetime hours) where H/N
+  // come from Site Settings → Salary Qualification (threshold_hours rides on
+  // the eligibility payload itself).
   const [eligibility, setEligibility] = useState<SalaryEligibility | null>(null);
   const [eligibilityFailed, setEligibilityFailed] = useState(false);
+  const qualMonths = useSettingsStore((s) => s.settings.salary_qualification_months);
 
   // Notices & fines card — the employee's warnings + fines, newest first
   const [notices, setNotices] = useState<NoticeItem[] | null>(null);
@@ -1779,6 +1783,14 @@ export function EmployeeDetailsPage() {
                     <Crown size={11} className="fill-amber-400 text-amber-400" /> Team Leader
                   </span>
                 )}
+                {!!emp.is_site_supervisor && (
+                  <span
+                    title={`Supervisor of ${emp.supervisor_site_name ?? 'a site'}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400"
+                  >
+                    <ShieldCheck size={11} /> Supervisor
+                  </span>
+                )}
               </h1>
               <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
                 <span className="font-mono text-xs text-muted-foreground">{emp.employee_code}</span>
@@ -1972,18 +1984,29 @@ export function EmployeeDetailsPage() {
                 )
               : 'No'}
           />
+          <InfoRow
+            label="Supervisor"
+            value={!!emp.is_site_supervisor
+              ? (
+                <span className="inline-flex items-center gap-1 text-sm font-medium text-sky-600 dark:text-sky-400">
+                  <ShieldCheck size={13} className="inline" aria-hidden="true" />
+                  Yes — of {emp.supervisor_site_name ?? 'a site'}
+                </span>
+                )
+              : 'No'}
+          />
           {/* ---- salary eligibility (spec section 6) ---- */}
           <div className="sm:col-span-2">
             {eligibility ? (
               <div className="space-y-3 rounded-xl border border-brand/15 bg-brand/[0.04] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    <Clock3 size={12} className="text-brand" /> Salary eligibility — experienced rate at 1,000 hours or 6 months
+                    <Clock3 size={12} className="text-brand" /> Salary eligibility — experienced rate at {eligibility.threshold_hours.toLocaleString()} hours or {qualMonths} months
                   </p>
                   {eligibility.qualified ? (
                     <span
                       className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500"
-                      title={`Qualified via ${eligibility.qualification_reason === 'six_months' ? 'six calendar months of employment' : eligibility.qualification_reason === 'thousand_hours' ? '1,000 lifetime working hours' : 'opening balance of 1,000+ hours'} on ${fmtDate(eligibility.qualification_date ?? '')}`}
+                      title={`Qualified via ${eligibility.qualification_reason === 'six_months' ? `${qualMonths} calendar months of employment` : eligibility.qualification_reason === 'thousand_hours' ? `${eligibility.threshold_hours.toLocaleString()} lifetime working hours` : `opening balance of ${eligibility.threshold_hours.toLocaleString()}+ hours`} on ${fmtDate(eligibility.qualification_date ?? '')}`}
                     >
                       <Crown size={11} /> Qualified
                       {eligibility.qualification_date && <> · {fmtDate(eligibility.qualification_date)}</>}
@@ -2042,7 +2065,7 @@ export function EmployeeDetailsPage() {
                     aria-valuenow={Math.round(eligibility.progress_percent)}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label="1,000-hour milestone progress"
+                    aria-label={`${eligibility.threshold_hours.toLocaleString()}-hour milestone progress`}
                   >
                     <div
                       className={cn('h-full rounded-full transition-all duration-700', eligibility.hours_to_threshold > 0 ? 'brand-gradient' : 'bg-emerald-500')}
@@ -2053,7 +2076,7 @@ export function EmployeeDetailsPage() {
 
                 <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                   <div>
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Six-month milestone</p>
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{qualMonths}-month milestone</p>
                     <p className="mt-0.5 font-medium">
                       {eligibility.six_month_date
                         ? (eligibility.as_of >= eligibility.six_month_date
@@ -2085,9 +2108,9 @@ export function EmployeeDetailsPage() {
                     <p className="mt-0.5 font-medium">
                       {eligibility.qualified
                         ? (eligibility.qualification_reason === 'six_months'
-                          ? '6 months employment'
+                          ? `${qualMonths} months employment`
                           : eligibility.qualification_reason === 'thousand_hours'
-                            ? '1,000 hours'
+                            ? `${eligibility.threshold_hours.toLocaleString()} hours`
                             : 'Opening balance')
                         : '—'}
                     </p>

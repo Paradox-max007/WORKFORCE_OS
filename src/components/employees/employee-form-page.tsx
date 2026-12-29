@@ -1013,16 +1013,7 @@ export function EmployeeFormPage() {
         return;
       }
     }
-    if (form.is_team_leader && form.team_leader_site_id) {
-      const conflict = allEmployees.find(
-        (e) => e.is_team_leader && e.team_leader_site_id === form.team_leader_site_id
-          && e.status !== 'deleted' && e.id !== employeeId,
-      );
-      if (conflict) {
-        toast.error(`Another employee (${conflict.full_name}) is already the team leader of this site`);
-        return;
-      }
-    }
+    // MULTIPLE team leaders per site are allowed (20270102c) — no conflict check
 
     // historical opening balance — optional, decimal, never negative
     const openingText = openingHours.trim();

@@ -156,6 +156,10 @@ export interface Employee {
   card_type_id: string | null;
   is_team_leader: boolean;
   team_leader_site_id: string | null;
+  /** Site SUPERVISOR designation (Sites page — multiple supervisors allowed
+   *  per site). Mirrors is_team_leader / team_leader_site_id (20270102c). */
+  is_site_supervisor?: boolean;
+  supervisor_site_id?: string | null;
   /** Historical working hours accumulated BEFORE PULSE started tracking
    *  attendance (opening balance). Lifetime hours = this + Σ attendance.hours.
    *  Kept separate from attendance — never imported as fake daily records. */
@@ -174,6 +178,8 @@ export interface EmployeeVM extends Employee {
    *  one is set, otherwise the owner branch of the current site */
   branch_name: string | null;
   leader_site_name: string | null;
+  /** name of the site this employee supervises (when is_site_supervisor) */
+  supervisor_site_name?: string | null;
   camp_name: string | null;
   trade_name: string | null;
   card_type_name: string | null;
@@ -1053,6 +1059,12 @@ export interface EmployeeInput {
   photo: string | null;
   is_team_leader: boolean;
   team_leader_site_id: string | null;
+  /** Site SUPERVISOR designation — OPTIONAL with keep-if-missing semantics on
+   *  update: undefined = leave the stored designation untouched (the employee
+   *  form and site-move helpers omit it); false clears it. On create the
+   *  default is "not a supervisor". */
+  is_site_supervisor?: boolean;
+  supervisor_site_id?: string | null;
   /** Opening balance — blank/null keeps the stored value on update, 0 on create */
   opening_hours?: number | null;
   /** Trade (from the Trade Management list) driving the salary rate */
@@ -1236,6 +1248,12 @@ export interface SiteSettings {
    *  completely independent (separate toggles + separate snooze states). */
   notif_icp_expiry_enabled: boolean;
   notif_camp_rent_enabled: boolean;
+  /** Experienced (qualified) rate rule (Site Settings → Salary
+   *  Qualification): an employee qualifies at salary_qualification_hours
+   *  LIFETIME working hours OR salary_qualification_months calendar months
+   *  of employment — whichever comes first (20270102b). */
+  salary_qualification_hours: number;
+  salary_qualification_months: number;
   updated_at: string | null;
   updated_by_name: string | null;
 }
@@ -1258,6 +1276,9 @@ export interface SiteSettingsInput {
   /** popup alert switches — patch one without touching the other */
   notif_icp_expiry_enabled?: boolean;
   notif_camp_rent_enabled?: boolean;
+  /** salary qualification rule (hours 1–99999, months 1–60) */
+  salary_qualification_hours?: number;
+  salary_qualification_months?: number;
 }
 
 /** Fallback when no settings row exists yet (fresh DB / RPC failure). */
@@ -1274,6 +1295,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   uniform_renewal_months: 6,
   notif_icp_expiry_enabled: true,
   notif_camp_rent_enabled: true,
+  salary_qualification_hours: SALARY_THRESHOLD_HOURS,
+  salary_qualification_months: SALARY_THRESHOLD_MONTHS,
   updated_at: null,
   updated_by_name: null,
 };

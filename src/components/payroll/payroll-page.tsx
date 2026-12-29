@@ -161,6 +161,7 @@ import {
 } from '@/lib/types';
 import { useAppStore } from '@/store/app-store';
 import { useAuthStore } from '@/store/auth-store';
+import { useSettingsStore } from '@/store/settings-store';
 import { useRealtimeVersion } from '@/store/realtime';
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
@@ -185,8 +186,16 @@ const NO_TRADE = '__none__';
 const ROLE_LABEL: Record<string, string> = {
   standard: 'Standard', team_leader: 'Team Leader', supervisor: 'Supervisor',
 };
-const TIER_LABEL: Record<string, string> = {
-  below_threshold: 'Below 1000 h / 6 months', qualified: 'Qualified', manual: 'Manual',
+
+/** below-threshold tier label follows the CONFIGURED qualification rule
+ *  (Site Settings → Salary Qualification — hours + months) */
+const belowThresholdLabel = (hours: number, months: number): string =>
+  `Below ${hours.toLocaleString()} h / ${months} ${months === 1 ? 'month' : 'months'}`;
+const tierLabel = (tier: string, hours: number, months: number): string => {
+  if (tier === 'below_threshold') return belowThresholdLabel(hours, months);
+  if (tier === 'qualified') return 'Qualified';
+  if (tier === 'manual') return 'Manual';
+  return tier;
 };
 
 /** display names of the STATUS filter values (export chips + filter bar) */
@@ -214,9 +223,9 @@ interface Qualification {
   reason: 'opening_balance' | 'thousand_hours' | 'six_months' | null;
 }
 
-const qualificationOf = (e: PayrollEmployeeVM, year: number, month: number): Qualification => {
+const qualificationOf = (e: PayrollEmployeeVM, year: number, month: number, qualHours: number): Qualification => {
   const monthEnd = lastDayOf(year, month);
-  if (e.opening_lifetime_hours >= 1000) {
+  if (e.opening_lifetime_hours >= qualHours) {
     return { qualified: true, date: e.join_date, reason: 'opening_balance' };
   }
   const candidates: { date: string; reason: Qualification['reason'] }[] = [];
@@ -235,7 +244,10 @@ const qualificationOf = (e: PayrollEmployeeVM, year: number, month: number): Qua
 function CalculationPanel({ e, year, month }: {
   e: PayrollEmployeeVM; year: number; month: number;
 }) {
-  const qual = qualificationOf(e, year, month);
+  // configured qualification rule (Site Settings → Salary Qualification)
+  const qualHours = useSettingsStore((s) => s.settings.salary_qualification_hours);
+  const qualMonths = useSettingsStore((s) => s.settings.salary_qualification_months);
+  const qual = qualificationOf(e, year, month, qualHours);
 
   // site distribution (idle / unassigned row when site_id is null)
   const siteRows = e.sites.map((s) => ({
@@ -286,7 +298,7 @@ function CalculationPanel({ e, year, month }: {
             ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
             : 'border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400',
         )}>
-          {qual.qualified ? 'Qualified' : 'Below 1000 h / 6 months'}
+          {qual.qualified ? 'Qualified' : belowThresholdLabel(qualHours, qualMonths)}
         </span>
       </div>
 
@@ -295,13 +307,13 @@ function CalculationPanel({ e, year, month }: {
           Lifetime hours before this period: <span className="font-mono font-semibold text-foreground">{fmtHrs(e.opening_lifetime_hours)} h</span>
         </p>
         <p className="mt-1 text-muted-foreground">
-          {qual.reason === 'opening_balance' && <>Opening balance already ≥ 1,000 h — qualified from day one.</>}
-          {qual.reason === 'thousand_hours' && qual.date && <>1,000-hour threshold reached on <span className="font-semibold text-foreground">{fmtDate(qual.date)}</span>.</>}
-          {qual.reason === 'six_months' && qual.date && <>Six-month anniversary reached on <span className="font-semibold text-foreground">{fmtDate(qual.date)}</span>.</>}
-          {!qual.reason && <>Not yet qualified — 1,000 h / six months not reached in this period.</>}
+          {qual.reason === 'opening_balance' && <>Opening balance already ≥ {qualHours.toLocaleString()} h — qualified from day one.</>}
+          {qual.reason === 'thousand_hours' && qual.date && <>{qualHours.toLocaleString()}-hour threshold reached on <span className="font-semibold text-foreground">{fmtDate(qual.date)}</span>.</>}
+          {qual.reason === 'six_months' && qual.date && <>{qualMonths}-month anniversary reached on <span className="font-semibold text-foreground">{fmtDate(qual.date)}</span>.</>}
+          {!qual.reason && <>Not yet qualified — {qualHours.toLocaleString()} h / {qualMonths} months not reached in this period.</>}
         </p>
         <p className="mt-1 text-muted-foreground">
-          This month: <span className="font-mono text-foreground">{fmtHrs(e.below_threshold_hours)} h</span> below 1000 h / 6 months ·
+          This month: <span className="font-mono text-foreground">{fmtHrs(e.below_threshold_hours)} h</span> {belowThresholdLabel(qualHours, qualMonths).toLowerCase()} ·
           {' '}<span className="font-mono text-foreground">{fmtHrs(e.qualified_hours)} h</span> qualified
         </p>
       </div>
@@ -371,7 +383,7 @@ function CalculationPanel({ e, year, month }: {
                 <TableRow>
                   <TableHead>Site</TableHead>
                   <TableHead className="text-right">Hours</TableHead>
-                  <TableHead className="text-right">Below 1000h/6mo</TableHead>
+                  <TableHead className="text-right">Below {qualHours.toLocaleString()}h/{qualMonths}mo</TableHead>
                   <TableHead className="text-right">Qualified</TableHead>
                 </TableRow>
               </TableHeader>
@@ -432,7 +444,7 @@ function CalculationPanel({ e, year, month }: {
                       </p>
                     </TableCell>
                     <TableCell className="py-1.5 text-xs">
-                      {ROLE_LABEL[g.role] ?? g.role} — {TIER_LABEL[g.tier] ?? g.tier}
+                      {ROLE_LABEL[g.role] ?? g.role} — {tierLabel(g.tier, qualHours, qualMonths)}
                     </TableCell>
                     <TableCell className="py-1.5 text-right font-mono">{fmtHrs(g.hours)}</TableCell>
                     <TableCell className="py-1.5 text-right font-mono">{fmtMoney(g.rate)}</TableCell>

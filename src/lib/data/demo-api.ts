@@ -92,7 +92,7 @@ import {
   type AdminAccess,
   type WorkingHoursMonth,
 } from '@/lib/types';
-import { DEFAULT_NOC_LAYOUT } from '@/lib/types';
+import { DEFAULT_NOC_LAYOUT, SALARY_THRESHOLD_HOURS, SALARY_THRESHOLD_MONTHS } from '@/lib/types';
 import {
   addDaysStr,
   db,
@@ -191,6 +191,7 @@ const attachEmployeeVM = (e: Employee): EmployeeVM => ({
     return site?.branch_id ? db.branches.find((b) => b.id === site.branch_id)?.name ?? null : null;
   })(),
   leader_site_name: e.team_leader_site_id ? db.sites.find((s) => s.id === e.team_leader_site_id)?.name ?? null : null,
+  supervisor_site_name: e.supervisor_site_id ? db.sites.find((s) => s.id === e.supervisor_site_id)?.name ?? null : null,
   camp_name: e.camp_id ? db.camps.find((c) => c.id === e.camp_id)?.name ?? null : null,
   trade_name: e.trade_id ? db.trades.find((t) => t.id === e.trade_id)?.name ?? null : null,
   card_type_name: e.card_type_id ? db.cardTypes.find((c) => c.id === e.card_type_id)?.name ?? null : null,
@@ -397,7 +398,8 @@ function buildSharedSnapshot(link: DemoAttendanceShareLink): SharedSheetSnapshot
       code: emp.employee_code,
       trade,
       is_team_leader: !!emp.is_team_leader && emp.team_leader_site_id === link.site_id,
-      is_supervisor: (trade ?? '').toLowerCase().includes('supervisor'),
+      is_supervisor: (!!emp.is_site_supervisor && emp.supervisor_site_id === link.site_id)
+        || (trade ?? '').toLowerCase().includes('supervisor'),
       cells,
       markable,
       total_hours: empHours,
@@ -984,6 +986,9 @@ export const demoApi = {
       db.employees
         .filter((e) => e.team_leader_site_id === id)
         .forEach((e) => { e.is_team_leader = false; e.team_leader_site_id = null; });
+      db.employees
+        .filter((e) => e.supervisor_site_id === id)
+        .forEach((e) => { e.is_site_supervisor = false; e.supervisor_site_id = null; });
     }
     saveAndEmit(['site', 'employee']);
     return { unassignedCount };
@@ -992,6 +997,7 @@ export const demoApi = {
   async deleteSite(id: string): Promise<void> {
     db.employees.filter((e) => e.current_site_id === id).forEach((e) => { e.current_site_id = null; });
     db.employees.filter((e) => e.team_leader_site_id === id).forEach((e) => { e.is_team_leader = false; e.team_leader_site_id = null; });
+    db.employees.filter((e) => e.supervisor_site_id === id).forEach((e) => { e.is_site_supervisor = false; e.supervisor_site_id = null; });
     db.sites = db.sites.filter((s) => s.id !== id);
     saveAndEmit(['site', 'employee']);
   },
@@ -1228,12 +1234,8 @@ export const demoApi = {
       const camp = db.camps.find((c) => c.id === input.camp_id);
       if (!camp || !camp.is_active) throw new Error('The selected camp does not exist or is inactive');
     }
-    if (input.is_team_leader && input.team_leader_site_id) {
-      const conflict = db.employees.find(
-        (e) => e.is_team_leader && e.team_leader_site_id === input.team_leader_site_id && e.status !== 'deleted',
-      );
-      if (conflict) throw new Error(`Another employee (${conflict.full_name}) is already the team leader of this site`);
-    }
+    // MULTIPLE team leaders / supervisors per site are allowed (20270102c) —
+    // no conflict check by design.
     // manual employee ID: use it as-is; blank → auto-generate. IDs are unique.
     const manualCode = (input.employee_code ?? '').trim();
     if (manualCode) {
@@ -1272,6 +1274,8 @@ export const demoApi = {
       photo: input.photo || null,
       is_team_leader: input.is_team_leader,
       team_leader_site_id: input.is_team_leader ? input.team_leader_site_id || null : null,
+      is_site_supervisor: !!input.is_site_supervisor,
+      supervisor_site_id: input.is_site_supervisor ? input.supervisor_site_id || null : null,
       opening_hours: opening,
       trade_id: input.trade_id || null,
       salary_role: input.salary_role ?? 'standard',
@@ -1316,12 +1320,8 @@ export const demoApi = {
       const camp = db.camps.find((c) => c.id === input.camp_id);
       if (!camp || !camp.is_active) throw new Error('The selected camp does not exist or is inactive');
     }
-    if (input.is_team_leader && input.team_leader_site_id) {
-      const conflict = db.employees.find(
-        (x) => x.is_team_leader && x.team_leader_site_id === input.team_leader_site_id && x.status !== 'deleted' && x.id !== id,
-      );
-      if (conflict) throw new Error(`Another employee (${conflict.full_name}) is already the team leader of this site`);
-    }
+    // MULTIPLE team leaders / supervisors per site are allowed (20270102c) —
+    // no conflict check by design.
     // remember the previous site — a change is logged as a site transfer so the
     // attendance sheet can show the move (bottom of the old crew, faded, new
     // site across the merged moved-days cells)
@@ -1368,6 +1368,14 @@ export const demoApi = {
       photo: input.photo || null,
       is_team_leader: input.is_team_leader,
       team_leader_site_id: input.is_team_leader ? input.team_leader_site_id || null : null,
+      // site SUPERVISOR designation — undefined keeps the stored value (the
+      // employee form / site-move helpers omit it); false clears it
+      ...(input.is_site_supervisor === undefined
+        ? {}
+        : {
+          is_site_supervisor: input.is_site_supervisor,
+          supervisor_site_id: input.is_site_supervisor ? input.supervisor_site_id || null : null,
+        }),
       opening_hours: openingNext,
       updated_at: nowISO(),
     });
@@ -1431,6 +1439,8 @@ export const demoApi = {
     e.current_site_id = null;
     e.is_team_leader = false;
     e.team_leader_site_id = null;
+    e.is_site_supervisor = false;
+    e.supervisor_site_id = null;
     saveAndEmit(['employee', 'attendance', 'warning', 'fine', 'leave_request', 'cancellation_request', 'uniform_registry', 'notification']);
   },
 
@@ -1880,6 +1890,8 @@ export const demoApi = {
       e.current_site_id = null;
       e.is_team_leader = false;
       e.team_leader_site_id = null;
+      e.is_site_supervisor = false;
+      e.supervisor_site_id = null;
       e.updated_at = nowISO();
     } else if (!approve && e && e.status === 'pending_deletion') {
       e.status = 'active';
@@ -3064,6 +3076,8 @@ export const demoApi = {
       uniform_renewal_months: db.siteSettings.uniform_renewal_months ?? 6,
       notif_icp_expiry_enabled: db.siteSettings.notif_icp_expiry_enabled ?? true,
       notif_camp_rent_enabled: db.siteSettings.notif_camp_rent_enabled ?? true,
+      salary_qualification_hours: db.siteSettings.salary_qualification_hours ?? SALARY_THRESHOLD_HOURS,
+      salary_qualification_months: db.siteSettings.salary_qualification_months ?? SALARY_THRESHOLD_MONTHS,
       updated_at: db.siteSettings.updated_at,
       updated_by_name: db.siteSettings.updated_by_name,
     };
@@ -3157,6 +3171,21 @@ export const demoApi = {
     }
     if (input.notif_camp_rent_enabled !== undefined) {
       next.notif_camp_rent_enabled = input.notif_camp_rent_enabled;
+    }
+    // salary qualification rule (20270102b) — hours 1–99999, months 1–60
+    if (input.salary_qualification_hours !== undefined) {
+      const hours = Math.round(input.salary_qualification_hours);
+      if (!Number.isFinite(hours) || hours < 1 || hours > 99999) {
+        throw new Error('Salary qualification hours must be between 1 and 99999');
+      }
+      next.salary_qualification_hours = hours;
+    }
+    if (input.salary_qualification_months !== undefined) {
+      const months = Math.round(input.salary_qualification_months);
+      if (!Number.isFinite(months) || months < 1 || months > 60) {
+        throw new Error('Salary qualification months must be between 1 and 60');
+      }
+      next.salary_qualification_months = months;
     }
 
     db.siteSettings = {
@@ -4270,12 +4299,17 @@ export const demoApi = {
           created_at: nowISO(),
         });
         emp.current_site_id = site.id;
-        // deployed to the new project → any leadership of a previous site ends
-        // (same rule as updateSite/deleteSite); the NEW site starts leaderless
-        // and the team leader is set later from the site details
+        // deployed to the new project → any leadership/supervision of a
+        // previous site ends (same rule as updateSite/deleteSite); the NEW
+        // site starts leaderless and designations are set later from the
+        // site details
         if (emp.is_team_leader && emp.team_leader_site_id !== site.id) {
           emp.is_team_leader = false;
           emp.team_leader_site_id = null;
+        }
+        if (emp.is_site_supervisor && emp.supervisor_site_id !== site.id) {
+          emp.is_site_supervisor = false;
+          emp.supervisor_site_id = null;
         }
         emp.updated_at = nowISO();
       });

@@ -978,6 +978,8 @@ function seedDB(): DemoDB {
       uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
       notif_icp_expiry_enabled: true,
       notif_camp_rent_enabled: true,
+      salary_qualification_hours: DEFAULT_SITE_SETTINGS.salary_qualification_hours,
+      salary_qualification_months: DEFAULT_SITE_SETTINGS.salary_qualification_months,
       updated_at: null,
       updated_by_name: null,
     },
@@ -1170,6 +1172,8 @@ function seedDB(): DemoDB {
     card_type_id: null,
     is_team_leader: leaderSite !== null,
     team_leader_site_id: leaderSite?.id ?? null,
+    is_site_supervisor: false,
+    supervisor_site_id: null,
     // historical hours from before PULSE tracking (Working Hours module)
     opening_hours: 0,
     trade_id: null,
@@ -1187,10 +1191,10 @@ function seedDB(): DemoDB {
     mkEmp(5, 'Suresh Patel', 'India', 'Foreman', redCoast, redCoast, { opening_hours: 3120 }),
     mkEmp(6, 'Dilip Shrestha', 'Nepal', 'Mason', redCoast, null),
     mkEmp(7, 'Joseph Santos', 'Philippines', 'Painter', redCoast, null),
-    mkEmp(8, 'Ahmed Hassan', 'Egypt', 'Site Supervisor', redCoast, null, { opening_hours: 450 }),
+    mkEmp(8, 'Ahmed Hassan', 'Egypt', 'Site Supervisor', redCoast, null, { opening_hours: 450, is_site_supervisor: true, supervisor_site_id: redCoast.id }),
     mkEmp(9, 'Rahim Uddin', 'Bangladesh', 'Carpenter', marina, marina),
     mkEmp(10, 'Sandeep Singh', 'India', 'Steel Fixer', marina, null),
-    mkEmp(11, 'John Mwangi', 'Kenya', 'Security Guard', marina, null),
+    mkEmp(11, 'John Mwangi', 'Kenya', 'Security Guard', marina, marina),
     mkEmp(12, 'Tharindu Perera', 'Sri Lanka', 'Helper', marina, null),
     mkEmp(13, 'Ibrahim Toure', 'Sudan', 'Cleaner', null, null),
     mkEmp(14, 'Ramesh Yadav', 'India', 'General Helper', null, null),
@@ -1914,6 +1918,8 @@ function loadDB(): DemoDB {
             uniform_renewal_months: DEFAULT_SITE_SETTINGS.uniform_renewal_months,
             notif_icp_expiry_enabled: true,
             notif_camp_rent_enabled: true,
+            salary_qualification_hours: DEFAULT_SITE_SETTINGS.salary_qualification_hours,
+            salary_qualification_months: DEFAULT_SITE_SETTINGS.salary_qualification_months,
             updated_at: null,
             updated_by_name: null,
           };
@@ -2108,6 +2114,22 @@ function loadDB(): DemoDB {
         if (parsed.siteSettings && parsed.siteSettings.uniform_renewal_months === undefined) {
           parsed.siteSettings.uniform_renewal_months = DEFAULT_SITE_SETTINGS.uniform_renewal_months;
         }
+        // salary qualification rule (20270102b) shipped without a version bump
+        // — heal older shapes to the historical defaults (1,000 h / 6 months)
+        if (parsed.siteSettings) {
+          if (parsed.siteSettings.salary_qualification_hours === undefined) {
+            parsed.siteSettings.salary_qualification_hours = DEFAULT_SITE_SETTINGS.salary_qualification_hours;
+          }
+          if (parsed.siteSettings.salary_qualification_months === undefined) {
+            parsed.siteSettings.salary_qualification_months = DEFAULT_SITE_SETTINGS.salary_qualification_months;
+          }
+        }
+        // site SUPERVISOR designation (20270102c) shipped without a version
+        // bump — heal older employee rows to "not a supervisor"
+        parsed.employees?.forEach((e) => {
+          if (e.is_site_supervisor === undefined) e.is_site_supervisor = false;
+          if (e.supervisor_site_id === undefined) e.supervisor_site_id = null;
+        });
         // branch-owned trades shipped without a version bump — trades saved
         // before branches owned trades become the org-wide (shared) book
         parsed.trades?.forEach((t) => {

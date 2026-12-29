@@ -21,7 +21,7 @@
 // ============================================================================
 
 import {
-  Bot, Bell, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, RefreshCw, Save, Shirt, ShieldCheck,
+  Bot, Bell, CheckCircle2, Building2, Image as ImageIcon, Loader2, Palette, PlugZap, Plus, RefreshCw, Save, Shirt, ShieldCheck, Gauge,
   Sun, Moon, XCircle, Eye, Upload, Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -148,6 +148,10 @@ export function SiteSettingsPage() {
   // uniform / material renewal duration (months) — Uniform Registry follows it
   const [renewalMonths, setRenewalMonths] = useState(String(settings.uniform_renewal_months));
   const [savingRenewal, setSavingRenewal] = useState(false);
+  // salary qualification rule — hours + months the experienced rate needs
+  const [qualHours, setQualHours] = useState(String(settings.salary_qualification_hours));
+  const [qualMonths, setQualMonths] = useState(String(settings.salary_qualification_months));
+  const [savingQual, setSavingQual] = useState(false);
   // AI provider mode — true after the Custom chip is clicked (until a preset
   // is picked), so the chip + helper text stay visible while typing
   const [customProviderMode, setCustomProviderMode] = useState(false);
@@ -168,7 +172,9 @@ export function SiteSettingsPage() {
     setAiBaseUrl(settings.ai_base_url);
     setAiModel(settings.ai_model);
     setRenewalMonths(String(settings.uniform_renewal_months));
-  }, [settings.project_name, settings.company_name, settings.logo_url, settings.ai_base_url, settings.ai_model, settings.uniform_renewal_months]);
+    setQualHours(String(settings.salary_qualification_hours));
+    setQualMonths(String(settings.salary_qualification_months));
+  }, [settings.project_name, settings.company_name, settings.logo_url, settings.ai_base_url, settings.ai_model, settings.uniform_renewal_months, settings.salary_qualification_hours, settings.salary_qualification_months]);
 
   // load the AI scope once (and when the underlying data changes)
   const dataVersion = useRealtimeVersion(['employee', 'site', 'attendance', 'payroll_period', 'advance_record']);
@@ -280,6 +286,34 @@ export function SiteSettingsPage() {
     }
   };
 
+  // salary qualification rule — hours 1..99999 + months 1..60, applied org-wide
+  const saveQualification = async () => {
+    const hours = Math.round(Number(qualHours));
+    const months = Math.round(Number(qualMonths));
+    if (!Number.isFinite(hours) || hours < 1 || hours > 99999) {
+      toast.error('Qualification hours must be between 1 and 99999');
+      return;
+    }
+    if (!Number.isFinite(months) || months < 1 || months > 60) {
+      toast.error('Qualification period must be between 1 and 60 months');
+      return;
+    }
+    setSavingQual(true);
+    try {
+      await updateSettings({
+        salary_qualification_hours: hours,
+        salary_qualification_months: months,
+      });
+      toast.success('Salary qualification rule saved', {
+        description: `Employees now qualify for the experienced rate at ${hours.toLocaleString()} lifetime hours OR ${months} month${months === 1 ? '' : 's'} of employment — whichever comes first. Eligibility snapshots and draft payroll periods follow it live; finalised periods keep their snapshot.`,
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save the qualification rule');
+    } finally {
+      setSavingQual(false);
+    }
+  };
+
   /** flip one popup switch — saved immediately, patches ONLY that switch
    *  (the two popups are fully independent, as are their snooze states) */
   const toggleNotif = async (
@@ -365,6 +399,8 @@ export function SiteSettingsPage() {
     || companyName !== settings.company_name
     || logoUrl !== (settings.logo_url ?? '');
   const renewalDirty = Math.round(Number(renewalMonths) || 0) !== settings.uniform_renewal_months;
+  const qualDirty = Math.round(Number(qualHours) || 0) !== settings.salary_qualification_hours
+    || Math.round(Number(qualMonths) || 0) !== settings.salary_qualification_months;
   const aiDirty = aiBaseUrl !== settings.ai_base_url || aiModel !== settings.ai_model || aiApiKey.trim() !== '';
   // a preset chip is active when the staged URL matches it; the CUSTOM chip
   // is active when a non-preset URL is staged (any OpenAI-compatible endpoint)
@@ -375,7 +411,7 @@ export function SiteSettingsPage() {
     : customProviderMode;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="mx-auto max-w-6xl space-y-6">
       {/* ---- page header ---- */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -401,9 +437,9 @@ export function SiteSettingsPage() {
       )}
 
       {settingsLoaded && (
-        <>
-          {/* ---- General / branding ---- */}
-          <Card>
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          {/* ---- General / branding (full width — logo + two fields) ---- */}
+          <Card className="lg:col-span-2">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Building2 size={16} className="text-brand" /> General &amp; branding
@@ -604,6 +640,93 @@ export function SiteSettingsPage() {
             </CardContent>
           </Card>
 
+          {/* ---- Salary qualification (experienced-rate rule) ---- */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Gauge size={16} className="text-brand" /> Salary Qualification
+              </CardTitle>
+              <CardDescription>
+                When an employee qualifies for the experienced (qualified) rate: lifetime working
+                hours (opening balance included) OR calendar months of employment — whichever comes
+                first. Drives the Employee Details eligibility snapshot, the Salary Sheet tier split
+                and the Payroll hours tooltip. Finalised payroll periods keep their frozen snapshot.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="qual-hours">Qualification threshold (lifetime hours)</Label>
+                  <Input
+                    id="qual-hours"
+                    type="number"
+                    min={1}
+                    max={99999}
+                    value={qualHours}
+                    onChange={(e) => setQualHours(e.target.value)}
+                    aria-label="Qualification threshold in lifetime hours"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    1–99,999 hours — currently {settings.salary_qualification_hours.toLocaleString()} h.
+                    The tier split is mid-record: the shift that crosses the threshold is split.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="qual-months">Qualification period (months)</Label>
+                  <Input
+                    id="qual-months"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={qualMonths}
+                    onChange={(e) => setQualMonths(e.target.value)}
+                    aria-label="Qualification period in months"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    1–60 months from the join date — currently {settings.salary_qualification_months}{' '}
+                    month{settings.salary_qualification_months === 1 ? '' : 's'}. Month-end clamped
+                    (Jan 31 + 1 → Feb 28).
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Quick picks</Label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { h: 500, m: 3 }, { h: 1000, m: 6 }, { h: 1500, m: 12 }, { h: 2000, m: 24 },
+                  ].map((p) => (
+                    <Button
+                      key={`${p.h}-${p.m}`}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-pressed={settings.salary_qualification_hours === p.h && settings.salary_qualification_months === p.m}
+                      className={cn(
+                        'h-9 gap-1 font-medium',
+                        settings.salary_qualification_hours === p.h && settings.salary_qualification_months === p.m
+                          && 'border-brand/50 bg-brand/10 text-brand',
+                      )}
+                      onClick={() => { setQualHours(String(p.h)); setQualMonths(String(p.m)); }}
+                    >
+                      <Gauge size={13} />
+                      {p.h.toLocaleString()} h / {p.m} mo
+                    </Button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Set both values (or a quick pick), then save — eligibility snapshots and DRAFT
+                  salary / payroll periods recalculate live with the new rule.
+                </p>
+              </div>
+              <div className="flex justify-end">
+                <Button onClick={saveQualification} disabled={savingQual || !qualDirty} className="gap-1.5 font-semibold">
+                  {savingQual ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                  Save qualification rule
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
           {/* ---- Appearance (org defaults) ---- */}
           <Card>
             <CardHeader>
@@ -677,8 +800,8 @@ export function SiteSettingsPage() {
             </CardContent>
           </Card>
 
-          {/* ---- Pebby (AI assistant) connection ---- */}
-          <Card>
+          {/* ---- Pebby (AI assistant) connection (full width) ---- */}
+          <Card className="lg:col-span-2">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Bot size={16} className="text-brand" /> {BOT_TITLE}
@@ -835,8 +958,8 @@ export function SiteSettingsPage() {
             </CardContent>
           </Card>
 
-          {/* ---- Pebby's knowledge scope ---- */}
-          <Card>
+          {/* ---- Pebby's knowledge scope (full width) ---- */}
+          <Card className="lg:col-span-2">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Eye size={16} className="text-brand" /> Pebby&apos;s knowledge scope
@@ -870,14 +993,16 @@ export function SiteSettingsPage() {
               </p>
             </CardContent>
           </Card>
+        </div>
+      )}
 
-          <p className="pb-2 text-center text-[11px] text-muted-foreground">
-            {isDemoMode
-              ? 'Demo mode — settings persist in this browser (localStorage).'
-              : 'Settings live in the site_settings table and propagate to every admin in realtime.'}
-            {' '}Connection health for the AI proxy: <code className="rounded bg-muted px-1">POST /api/ai</code>.
-          </p>
-        </>
+      {settingsLoaded && (
+        <p className="pb-2 text-center text-[11px] text-muted-foreground">
+          {isDemoMode
+            ? 'Demo mode — settings persist in this browser (localStorage).'
+            : 'Settings live in the site_settings table and propagate to every admin in realtime.'}
+          {' '}Connection health for the AI proxy: <code className="rounded bg-muted px-1">POST /api/ai</code>.
+        </p>
       )}
     </div>
   );

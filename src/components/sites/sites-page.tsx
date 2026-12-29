@@ -16,8 +16,7 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeft, Building2, ChevronDown, Crown, Download, Eye, FileClock, FileSpreadsheet, GitBranch, Loader2, MapPin, Pencil,
-  Plus, Power, PowerOff, Printer, Search, Trash2, TriangleAlert, UserMinus,
+  ArrowLeft, Building2, ChevronDown, Crown, Download, Eye, FileClock, FileSpreadsheet, GitBranch, Loader2, MapPin, Pencil, Plus, Power, PowerOff, Printer, Search, ShieldCheck, Trash2, TriangleAlert, UserMinus,
   Users, X,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
@@ -72,7 +71,7 @@ const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
  */
 const toEmployeeInput = (
   e: EmployeeVM,
-  overrides: Partial<Pick<EmployeeInput, 'current_site_id' | 'is_team_leader' | 'team_leader_site_id'>> = {},
+  overrides: Partial<Pick<EmployeeInput, 'current_site_id' | 'is_team_leader' | 'team_leader_site_id' | 'is_site_supervisor' | 'supervisor_site_id'>> = {},
 ): EmployeeInput => ({
   full_name: e.full_name,
   nationality: e.nationality,
@@ -95,6 +94,8 @@ const toEmployeeInput = (
   photo: e.photo,
   is_team_leader: e.is_team_leader,
   team_leader_site_id: e.team_leader_site_id,
+  is_site_supervisor: e.is_site_supervisor,
+  supervisor_site_id: e.supervisor_site_id,
   // pass the trade through — omitting it would WIPE the employee's trade
   // (update_employee treats a missing trade_id as "no trade")
   trade_id: e.trade_id,
@@ -142,7 +143,9 @@ interface SheetRow {
 /** Build a fresh PDF row from the employee record (roster source of truth).
  *  The trade column shows the employee's TRADE (kept in sync with the Salary
  *  Sheet / Payroll trade dropdowns), falling back to the position when no
- *  trade is assigned. */
+ *  trade is assigned. TL / SUPERVISOR highlights: the EXPLICIT designation
+ *  for this site (Sites page, 20270102c) — the trade/position name heuristic
+ *  stays as a fallback so legacy rows keep their highlight. */
 const buildSheetRow = (e: EmployeeVM, siteId: string): SheetRow => {
   const trade = e.trade_name ?? e.position ?? '';
   return {
@@ -152,7 +155,8 @@ const buildSheetRow = (e: EmployeeVM, siteId: string): SheetRow => {
     position: trade,
     signature: '',
     isTeamLeader: e.is_team_leader && e.team_leader_site_id === siteId,
-    isSupervisor: trade.toLowerCase().includes('supervisor')
+    isSupervisor: (!!e.is_site_supervisor && e.supervisor_site_id === siteId)
+      || trade.toLowerCase().includes('supervisor')
       || (e.position ?? '').toLowerCase().includes('supervisor'),
     src: { name: e.full_name, code: e.employee_code, position: trade },
   };
@@ -1308,13 +1312,21 @@ function SiteEmployeesView({
   const [removing, setRemoving] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [pickerValue, setPickerValue] = useState<string | null>(null);
+  /** which employee's designation toggle is saving (id + kind) */
+  const [designating, setDesignating] = useState<string | null>(null);
 
   const siteEmployees = useMemo(
     () => employees.filter((e) => e.current_site_id === site.id && e.status !== 'deleted'),
     [employees, site.id],
   );
-  const leader = useMemo(
-    () => siteEmployees.find((e) => e.is_team_leader && e.team_leader_site_id === site.id) ?? null,
+  // MULTIPLE team leaders / supervisors per site are allowed (20270102c) —
+  // everyone with the designation for THIS site, most senior info first
+  const leaders = useMemo(
+    () => siteEmployees.filter((e) => e.is_team_leader && e.team_leader_site_id === site.id),
+    [siteEmployees, site.id],
+  );
+  const supervisors = useMemo(
+    () => siteEmployees.filter((e) => !!e.is_site_supervisor && e.supervisor_site_id === site.id),
     [siteEmployees, site.id],
   );
   // transferable: active employees that are not already on this site
@@ -1332,11 +1344,14 @@ function SiteEmployeesView({
             .includes(q),
         )
       : siteEmployees;
-    // team leader of this site first, everything else keeps list order
+    // team leaders first, then supervisors, then everyone else keeps order
     return [...list].sort((a, b) => {
       const aLead = a.is_team_leader && a.team_leader_site_id === site.id;
       const bLead = b.is_team_leader && b.team_leader_site_id === site.id;
       if (aLead !== bLead) return aLead ? -1 : 1;
+      const aSup = !!a.is_site_supervisor && a.supervisor_site_id === site.id;
+      const bSup = !!b.is_site_supervisor && b.supervisor_site_id === site.id;
+      if (aSup !== bSup) return aSup ? -1 : 1;
       return 0;
     });
   }, [siteEmployees, search, site.id]);
@@ -1391,17 +1406,19 @@ function SiteEmployeesView({
           const emp = employees.find((e) => e.id === id);
           if (!emp) return Promise.resolve();
           const leadsThisSite = emp.is_team_leader && emp.team_leader_site_id === site.id;
+          const supervisesThisSite = !!emp.is_site_supervisor && emp.supervisor_site_id === site.id;
           return dataApi.updateEmployee(
             id,
             toEmployeeInput(emp, {
               current_site_id: null,
               ...(leadsThisSite ? { is_team_leader: false, team_leader_site_id: null } : {}),
+              ...(supervisesThisSite ? { is_site_supervisor: false, supervisor_site_id: null } : {}),
             }),
           );
         }),
       );
       toast.success(`${selected.size} employee(s) removed`, {
-        description: 'They were set to idle/unassigned — not deleted. Team leader status was cleared where applicable.',
+        description: 'They were set to idle/unassigned — not deleted. Team leader / supervisor status was cleared where applicable.',
       });
       setSelected(new Set());
       setRemoveOpen(false);
@@ -1409,6 +1426,44 @@ function SiteEmployeesView({
       toast.error(err instanceof Error ? err.message : 'Failed to remove the employee(s)');
     } finally {
       setRemoving(false);
+    }
+  };
+
+  // ---- designate / undesignate (multiple TLs + supervisors allowed) ---------
+  const toggleDesignation = async (
+    emp: EmployeeVM,
+    kind: 'team_leader' | 'supervisor',
+  ) => {
+    if (designating) return;
+    setDesignating(`${emp.id}:${kind}`);
+    try {
+      if (kind === 'team_leader') {
+        const isTl = emp.is_team_leader && emp.team_leader_site_id === site.id;
+        await dataApi.updateEmployee(emp.id, toEmployeeInput(emp, {
+          is_team_leader: !isTl,
+          team_leader_site_id: !isTl ? site.id : null,
+        }));
+        toast.success(!isTl ? 'Team leader added' : 'Team leader removed', {
+          description: !isTl
+            ? `${emp.full_name} is now a team leader of "${site.name}". Multiple team leaders are allowed.`
+            : `${emp.full_name} is no longer a team leader of "${site.name}".`,
+        });
+      } else {
+        const isSup = !!emp.is_site_supervisor && emp.supervisor_site_id === site.id;
+        await dataApi.updateEmployee(emp.id, toEmployeeInput(emp, {
+          is_site_supervisor: !isSup,
+          supervisor_site_id: !isSup ? site.id : null,
+        }));
+        toast.success(!isSup ? 'Supervisor added' : 'Supervisor removed', {
+          description: !isSup
+            ? `${emp.full_name} is now a supervisor of "${site.name}". Multiple supervisors are allowed.`
+            : `${emp.full_name} is no longer a supervisor of "${site.name}".`,
+        });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update the designation');
+    } finally {
+      setDesignating(null);
     }
   };
 
@@ -1446,16 +1501,38 @@ function SiteEmployeesView({
             <p className="mt-1 truncate text-sm text-muted-foreground">
               {meta ? `${meta} · ` : ''}Created {fmtDate(site.created_at)}
             </p>
-            {leader ? (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400">
-                <Crown size={13} className="fill-amber-400 text-amber-400" />
-                Team Leader · {leader.full_name}
-              </div>
-            ) : (
-              <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Crown size={13} className="text-muted-foreground/50" /> No team leader assigned
-              </p>
-            )}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {leaders.length > 0 ? (
+                leaders.map((l) => (
+                  <span
+                    key={l.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+                  >
+                    <Crown size={13} className="fill-amber-400 text-amber-400" />
+                    Team Leader · {l.full_name}
+                  </span>
+                ))
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Crown size={13} className="text-muted-foreground/50" /> No team leader assigned
+                </span>
+              )}
+              {supervisors.length > 0 ? (
+                supervisors.map((s) => (
+                  <span
+                    key={s.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-600 dark:text-sky-400"
+                  >
+                    <ShieldCheck size={13} />
+                    Supervisor · {s.full_name}
+                  </span>
+                ))
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <ShieldCheck size={13} className="text-muted-foreground/50" /> No supervisor assigned
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1536,6 +1613,7 @@ function SiteEmployeesView({
                     <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Employee</TableHead>
                     <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">ID</TableHead>
                     <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Position</TableHead>
+                    <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Role on site</TableHead>
                     <TableHead className="px-3 py-3 text-xs uppercase tracking-wide text-muted-foreground">Rating</TableHead>
                     <TableHead className="px-3 py-3 text-center text-xs uppercase tracking-wide text-muted-foreground">Status</TableHead>
                   </TableRow>
@@ -1543,6 +1621,7 @@ function SiteEmployeesView({
                 <TableBody>
                   {filtered.map((emp, i) => {
                     const leads = emp.is_team_leader && emp.team_leader_site_id === site.id;
+                    const supervises = !!emp.is_site_supervisor && emp.supervisor_site_id === site.id;
                     return (
                       <motion.tr
                         key={emp.id}
@@ -1575,7 +1654,12 @@ function SiteEmployeesView({
                                 <p className="truncate text-sm font-medium">{emp.full_name}</p>
                                 {leads && (
                                   <Badge className="gap-0.5 border-amber-500/25 bg-amber-500/10 px-1.5 text-[10px] text-amber-500">
-                                    <Crown size={10} className="fill-amber-400 text-amber-400" /> Team Leader
+                                    <Crown size={10} className="fill-amber-400 text-amber-400" /> TL
+                                  </Badge>
+                                )}
+                                {supervises && (
+                                  <Badge className="gap-0.5 border-sky-500/25 bg-sky-500/10 px-1.5 text-[10px] text-sky-600 dark:text-sky-400">
+                                    <ShieldCheck size={10} /> SUP
                                   </Badge>
                                 )}
                               </div>
@@ -1588,6 +1672,52 @@ function SiteEmployeesView({
                         <TableCell className="px-3 py-3 font-mono text-[13px]">{emp.employee_code}</TableCell>
                         <TableCell className="px-3 py-3">
                           {emp.position ?? <span className="text-muted-foreground/50">—</span>}
+                        </TableCell>
+                        <TableCell className="px-3 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleDesignation(emp, 'team_leader')}
+                              disabled={!!designating}
+                              aria-pressed={leads}
+                              title={leads ? 'Remove team leader' : 'Make team leader of this site'}
+                              aria-label={leads ? `Remove ${emp.full_name} as team leader` : `Make ${emp.full_name} team leader`}
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                                leads
+                                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'border-border/60 text-muted-foreground hover:border-amber-500/40 hover:text-amber-600 dark:hover:text-amber-400',
+                              )}
+                            >
+                              {designating === `${emp.id}:team_leader` ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <Crown size={11} className={leads ? 'fill-amber-400 text-amber-400' : ''} />
+                              )}
+                              Leader
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleDesignation(emp, 'supervisor')}
+                              disabled={!!designating}
+                              aria-pressed={supervises}
+                              title={supervises ? 'Remove supervisor' : 'Make supervisor of this site'}
+                              aria-label={supervises ? `Remove ${emp.full_name} as supervisor` : `Make ${emp.full_name} supervisor`}
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                                supervises
+                                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                  : 'border-border/60 text-muted-foreground hover:border-sky-500/40 hover:text-sky-600 dark:hover:text-sky-400',
+                              )}
+                            >
+                              {designating === `${emp.id}:supervisor` ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <ShieldCheck size={11} />
+                              )}
+                              Supervisor
+                            </button>
+                          </div>
                         </TableCell>
                         <TableCell className="px-3 py-3">
                           <RatingStars rating={emp.rating} />
@@ -1606,6 +1736,7 @@ function SiteEmployeesView({
             <div className="space-y-3 p-4 md:hidden">
               {filtered.map((emp, i) => {
                 const leads = emp.is_team_leader && emp.team_leader_site_id === site.id;
+                const supervises = !!emp.is_site_supervisor && emp.supervisor_site_id === site.id;
                 return (
                   <motion.div
                     key={emp.id}
@@ -1639,6 +1770,11 @@ function SiteEmployeesView({
                               <Crown size={10} className="fill-amber-400 text-amber-400" /> TL
                             </Badge>
                           )}
+                          {supervises && (
+                            <Badge className="gap-0.5 border-sky-500/25 bg-sky-500/10 px-1.5 text-[10px] text-sky-600 dark:text-sky-400">
+                              <ShieldCheck size={10} /> SUP
+                            </Badge>
+                          )}
                         </div>
                         <p className="font-mono text-[11px] text-muted-foreground">
                           {emp.employee_code}
@@ -1647,8 +1783,52 @@ function SiteEmployeesView({
                       </div>
                       <EmployeeStatusBadge status={emp.status} />
                     </div>
-                    <div className="mt-3 flex items-center justify-between border-t pt-3">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
                       <p className="text-xs text-muted-foreground">{emp.position ?? 'No position'}</p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleDesignation(emp, 'team_leader')}
+                          disabled={!!designating}
+                          aria-pressed={leads}
+                          aria-label={leads ? `Remove ${emp.full_name} as team leader` : `Make ${emp.full_name} team leader`}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                            leads
+                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              : 'border-border/60 text-muted-foreground hover:border-amber-500/40 hover:text-amber-600 dark:hover:text-amber-400',
+                          )}
+                        >
+                          {designating === `${emp.id}:team_leader` ? (
+                            <Loader2 size={11} className="animate-spin" />
+                          ) : (
+                            <Crown size={11} className={leads ? 'fill-amber-400 text-amber-400' : ''} />
+                          )}
+                          Leader
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleDesignation(emp, 'supervisor')}
+                          disabled={!!designating}
+                          aria-pressed={supervises}
+                          aria-label={supervises ? `Remove ${emp.full_name} as supervisor` : `Make ${emp.full_name} supervisor`}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                            supervises
+                              ? 'border-sky-500/40 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                              : 'border-border/60 text-muted-foreground hover:border-sky-500/40 hover:text-sky-600 dark:hover:text-sky-400',
+                          )}
+                        >
+                          {designating === `${emp.id}:supervisor` ? (
+                            <Loader2 size={11} className="animate-spin" />
+                          ) : (
+                            <ShieldCheck size={11} />
+                          )}
+                          Supervisor
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-2 flex items-center justify-end">
                       <RatingStars rating={emp.rating} />
                     </div>
                   </motion.div>
@@ -1755,7 +1935,12 @@ function AttendanceSheetView({
           position,
           signature: old.signature, // signatures are only ever hand-written
           isTeamLeader: fresh.isTeamLeader,
-          isSupervisor: position.toLowerCase().includes('supervisor'),
+          // hand-edited position keeps driving the highlight (typing
+          // "supervisor" in the trade column still tints the row); otherwise
+          // the fresh explicit designation decides
+          isSupervisor: old.position !== old.src.position
+            ? position.toLowerCase().includes('supervisor')
+            : fresh.isSupervisor,
           src: fresh.src,
         };
       });

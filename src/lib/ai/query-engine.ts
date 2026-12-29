@@ -231,6 +231,8 @@ function employeeRow(e: EmployeeVM): Row {
     company_name: e.company_name,
     is_team_leader: e.is_team_leader,
     leader_site_name: e.leader_site_name,
+    is_site_supervisor: !!e.is_site_supervisor,
+    supervisor_site_name: e.supervisor_site_name ?? null,
     status: e.status,
     join_date: e.join_date,
     phone: e.phone,
@@ -251,7 +253,7 @@ function employeeRow(e: EmployeeVM): Row {
   };
 }
 
-const EMPLOYEE_FIELDS = 'id, employee_code, full_name, nationality, position, trade_name, salary_role (standard|team_leader|supervisor), site_name, branch_name, camp_name, camp_block, camp_room, company_name, is_team_leader, leader_site_name, status, join_date, phone, email, date_of_birth, passport_number, passport_status, id_number, id_status, address, emergency_contact, payment_type, card_type_name, opening_hours, rating, created, updated';
+const EMPLOYEE_FIELDS = 'id, employee_code, full_name, nationality, position, trade_name, salary_role (standard|team_leader|supervisor), site_name, branch_name, camp_name, camp_block, camp_room, company_name, is_team_leader, leader_site_name, is_site_supervisor, supervisor_site_name, status, join_date, phone, email, date_of_birth, passport_number, passport_status, id_number, id_status, address, emergency_contact, payment_type, card_type_name, opening_hours, rating, created, updated';
 
 async function fetchEmployeeTable(cancelled: boolean): Promise<FetchResult> {
   const list = cancelled ? await dataApi.listCancelledEmployees() : await dataApi.listEmployees();

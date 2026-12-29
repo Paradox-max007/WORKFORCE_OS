@@ -37,6 +37,7 @@ import { cn } from '@/lib/utils';
 import type { CampWithCount } from '@/lib/types';
 import { useAppStore } from '@/store/app-store';
 import { useAuthStore } from '@/store/auth-store';
+import { useRealtimeVersion } from '@/store/realtime';
 import { useSettingsStore } from '@/store/settings-store';
 
 /** SEPARATE persistence from the ICP alert — one never touches the other. */
@@ -228,11 +229,16 @@ export function CampRentGlobalAlert() {
   const allowed = !!user && (user.role === 'super_admin' || menuAllows(perms, 'camps'));
   // org-wide switch (Site Settings → Notifications) — default ON
   const enabled = useSettingsStore((s) => s.settings.notif_camp_rent_enabled) !== false;
+  // camp data changed anywhere (own writes included) → reload the list at once
+  // so a rent marked paid updates the popup IMMEDIATELY, not at the next
+  // 5-minute tick (20270102a)
+  const campVersion = useRealtimeVersion(['camp']);
 
   const [camps, setCamps] = useState<CampWithCount[] | null>(null);
 
-  // eligible camps — loaded on mount + refreshed every 5 minutes. A rent
-  // marked paid anywhere (any tab / admin) updates the popup on every page.
+  // eligible camps — loaded on mount + refreshed every 5 minutes AND whenever
+  // camp data changes. A rent marked paid anywhere (any tab / admin) updates
+  // the popup on every page without a reload.
   useEffect(() => {
     if (!allowed || !enabled) return;
     let cancelled = false;
@@ -244,7 +250,7 @@ export function CampRentGlobalAlert() {
     load();
     const iv = setInterval(load, RELOAD_MS);
     return () => { cancelled = true; clearInterval(iv); };
-  }, [allowed, enabled]);
+  }, [allowed, enabled, campVersion]);
 
   if (!allowed || !enabled || camps === null) return null;
 

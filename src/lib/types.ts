@@ -1321,6 +1321,31 @@ export interface Trade {
   updated_at: string;
 }
 
+/** A CUSTOM (per-employee × trade) flat hourly rate override — the Custom
+ *  Rates tab of Trade / Deduction Management (20270104). When in force it
+ *  replaces the trade's WHOLE role × tier grid for that one employee; every
+ *  other employee keeps following the global rate system. Effective-dated
+ *  like TradeRate so historical payroll never silently re-prices. */
+export interface EmployeeTradeRate {
+  id: string;
+  employee_id: string;
+  trade_id: string;
+  /** resolved trade name (join) */
+  trade_name: string;
+  hourly_rate: number;
+  effective_from: string; // YYYY-MM-DD
+  effective_to: string | null;
+  created_at: string;
+}
+
+export interface EmployeeTradeRateInput {
+  employee_id: string;
+  trade_id: string;
+  hourly_rate: number;
+  /** default today; future allowed — backdating is super-admin only */
+  effective_from: string;
+}
+
 /** One effective-dated rate cell (trade × salary role × experience tier) */
 export interface TradeRate {
   id: string;
@@ -1392,6 +1417,8 @@ export interface SalaryEligibility {
   salary_role: SalaryRole;
   /** rate applicable right now for trade × role × current tier */
   current_rate: number | null;
+  /** true → current_rate comes from a CUSTOM per-employee rate (20270104) */
+  has_custom_rate?: boolean;
 }
 
 export type PayrollPeriodStatus = 'draft' | 'finalized';
@@ -1420,6 +1447,9 @@ export interface PayrollSalaryLineVM {
   hours: number;
   hourly_rate: number;
   gross_amount: number;
+  /** true → priced by a CUSTOM per-employee rate (Custom Rates tab) —
+   *  painted TEAL in the Salary Sheet; the unique custom-rate color */
+  is_custom_rate?: boolean;
 }
 
 /** Employee × site × month aggregate (Salary Sheet site group row) */
@@ -1730,6 +1760,7 @@ export type RealtimeTable =
   | 'trades'
   | 'trade_rate_history'
   | 'employee_salary_assignment'
+  | 'employee_trade_rate'
   | 'payroll_period'
   | 'payroll_employee'
   | 'payroll_time_card'

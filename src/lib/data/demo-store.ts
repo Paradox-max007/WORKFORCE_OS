@@ -75,6 +75,19 @@ export interface DemoSalaryAssignment {
   created_at: string;
 }
 
+/** CUSTOM rate row (mirrors the employee_trade_rate Postgres table,
+ *  20270104) — a per-employee × trade flat hourly override. */
+export interface DemoEmployeeTradeRate {
+  id: string;
+  employee_id: string;
+  trade_id: string;
+  hourly_rate: number;
+  effective_from: string;
+  effective_to: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
 export interface DemoPayrollPeriod {
   id: string;
   year: number;
@@ -152,6 +165,8 @@ export interface DemoPayrollLine {
   hours: number;
   hourly_rate: number;
   gross_amount: number;
+  /** true → priced by a CUSTOM per-employee rate (20270104; teal in the UI) */
+  is_custom_rate?: boolean;
 }
 
 export interface DemoAuditEntry {
@@ -774,6 +789,7 @@ export interface DemoDB {
   trades: Trade[];
   tradeRates: DemoTradeRate[];
   salaryAssignments: DemoSalaryAssignment[];
+  employeeTradeRates: DemoEmployeeTradeRate[];
   payrollPeriods: DemoPayrollPeriod[];
   payrollEmployees: DemoPayrollEmployee[];
   payrollSites: DemoPayrollSite[];
@@ -933,6 +949,7 @@ function seedDB(): DemoDB {
     trades: [],
     tradeRates: [],
     salaryAssignments: [],
+    employeeTradeRates: [],
     payrollPeriods: [],
     payrollEmployees: [],
     payrollSites: [],
@@ -1228,6 +1245,31 @@ function seedDB(): DemoDB {
       trade_id: trade.id,
       salary_role: e.salary_role,
       effective_from: e.join_date ?? toYMD(new Date()),
+      effective_to: null,
+      created_by: superP.id,
+      created_at: nowISO(),
+    });
+  });
+
+  // ---- CUSTOM RATES (20270104) -------------------------------------------
+  // Two seeded overrides so the Custom Rates tab and the teal Salary Sheet
+  // markers are immediately visible in demo mode. Rajesh (Electrician,
+  // opening 2,400 h → qualified tier, team-leader grid rate 11 AED) gets a
+  // negotiated 13 AED; Kamal (Welder, below threshold, 9 AED grid) gets 10.5.
+  const customSeed: [string, string, number][] = [
+    ['Rajesh Kumar', 'Electrician', 13],
+    ['Kamal Hussain', 'Welder', 10.5],
+  ];
+  customSeed.forEach(([empName, tradeName, rate]) => {
+    const emp = db.employees.find((x) => x.full_name === empName);
+    const trade = db.trades.find((t) => t.name === tradeName);
+    if (!emp || !trade) return;
+    db.employeeTradeRates.push({
+      id: uid(),
+      employee_id: emp.id,
+      trade_id: trade.id,
+      hourly_rate: rate,
+      effective_from: `${new Date().getFullYear()}-01-01`,
       effective_to: null,
       created_by: superP.id,
       created_at: nowISO(),
@@ -2135,6 +2177,8 @@ function loadDB(): DemoDB {
         parsed.trades?.forEach((t) => {
           if (t.branch_id === undefined) t.branch_id = null;
         });
+        // custom rates (20270104) shipped without a version bump — heal to empty
+        if (!parsed.employeeTradeRates) parsed.employeeTradeRates = [];
         parsed.payrollEmployees?.forEach((pe) => {
           if (pe.advance_book_applied == null) pe.advance_book_applied = 0;
         });

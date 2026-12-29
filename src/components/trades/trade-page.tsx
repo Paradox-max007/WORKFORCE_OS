@@ -3,7 +3,7 @@
 // ============================================================================
 // PULSE Workforce OS — Trade / Deduction Management
 // ----------------------------------------------------------------------------
-// Two tabs:
+// Three tabs:
 //
 //   TRADES — trades (Electrician, Plumber, …) with EFFECTIVE-DATED hourly
 //   rates per salary role (standard / team leader / supervisor) × experience
@@ -23,6 +23,16 @@
 //   a payroll is generated. DRAFT periods recalculate on their next view;
 //   FINALIZED periods stay locked as paid.
 //
+//   CUSTOM RATES — per-employee × trade flat hourly rate overrides (20270104).
+//   • Search an employee by NAME or ID, select them, and add rate CARDS — one
+//     per trade, each a negotiated flat AED/h rate that replaces the whole
+//     role × tier grid for that employee on that trade.
+//   • Full CRUD: add / edit (closes the previous period exactly like a global
+//     rate change) / remove (end-dates the card — history keeps its price).
+//   • Everyone WITHOUT a card follows the global rate system.
+//   • A custom-rated trade is painted TEAL in the Salary Sheet — a color used
+//     nowhere else in the system.
+//
 //   BRANCH-OWNED TRADE BOOKS — every branch owns its OWN trades and rate
 //   grids: the SAME trade name can carry DIFFERENT hourly rates in different
 //   branches and never mixes (the trade + its whole trade_rate_history belong
@@ -37,8 +47,9 @@
 
 import { motion } from 'framer-motion';
 import {
-  BadgeCheck, BadgeX, GitBranch, History, Loader2, Pencil, Percent, Plus,
-  Power, PowerOff, Save, Users, Wrench,
+  BadgeCheck, BadgeDollarSign, BadgeX, CalendarClock, Gem, GitBranch, History,
+  Loader2, Pencil, Percent, Plus, Power, PowerOff, Save, Search, Sparkles,
+  Trash2, Users, Wrench,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -56,12 +67,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { dataApi } from '@/lib/data';
-import { fmtDate, fmtDateTime } from '@/lib/format';
+import { fmtDate, fmtDateTime, initials } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import {
   EXPERIENCE_TIERS, SALARY_ROLES, type BranchWithCount, type DeductionSettings,
-  type EmployeeVM, type ExperienceTier, type SalaryRole, type Site, type Trade,
-  type TradeRate, type TradeRateInput,
+  type EmployeeTradeRate, type EmployeeVM, type ExperienceTier, type SalaryRole,
+  type Site, type Trade, type TradeRate, type TradeRateInput,
 } from '@/lib/types';
 import { useAuthStore } from '@/store/auth-store';
 import { useRealtimeVersion } from '@/store/realtime';
@@ -869,10 +880,617 @@ function DeductionSettingsCard() {
 function round2(n: number): number { return Math.round(n * 100) / 100; }
 
 // ---------------------------------------------------------------------------
+// CUSTOM RATES (the third tab) — per-employee × trade flat hourly overrides.
+// Everyone without a card keeps following the GLOBAL rate grid (Trades tab).
+// A custom-rated trade is painted TEAL in the Salary Sheet — a color no other
+// part of the system uses.
+// ---------------------------------------------------------------------------
+
+/** teal badge classes — THE custom-rate color (unused anywhere else) */
+const CUSTOM_RATE_BADGE = 'border-teal-500/30 bg-teal-500/10 text-teal-600 dark:text-teal-400';
+
+/** the trade's global rate span today (min–max of the six grid cells) —
+ *  shown on a card so the override can be compared at a glance */
+const globalRateSpan = (t: TradeWithRates): { min: number; max: number } | null => {
+  const rates = t.current_rates.map((r) => r.hourly_rate).filter((n) => Number.isFinite(n));
+  if (rates.length === 0) return null;
+  return { min: Math.min(...rates), max: Math.max(...rates) };
+};
+
+function CustomRateCard({ rate, trade, isCurrentTrade, bookLabel, onEdit, onRemove }: {
+  rate: EmployeeTradeRate;
+  trade: TradeWithRates | undefined;
+  isCurrentTrade: boolean;
+  bookLabel: string;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const span = trade ? globalRateSpan(trade) : null;
+  const today = localTodayYMD();
+  const future = rate.effective_from > today;
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25, ease: EASE }}
+      className="relative overflow-hidden rounded-xl border border-teal-500/25 bg-card p-5"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h4 className="flex items-center gap-2 truncate text-base font-semibold">
+            <Gem size={15} className="shrink-0 text-teal-500" /> {rate.trade_name}
+          </h4>
+          {trade && (
+            <p className="mt-1 inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              <GitBranch size={11} className="shrink-0" /> {bookLabel}
+            </p>
+          )}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide', CUSTOM_RATE_BADGE)}>
+              <BadgeDollarSign size={11} /> Custom rate
+            </span>
+            {isCurrentTrade && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-500">
+                <Sparkles size={11} /> Live — current trade
+              </span>
+            )}
+            {future && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-500">
+                <CalendarClock size={11} /> Starts {fmtDate(rate.effective_from)}
+              </span>
+            )}
+          </div>
+        </div>
+        <p className="shrink-0 text-right font-mono text-lg font-bold text-teal-600 dark:text-teal-400">
+          AED {rate.hourly_rate.toFixed(2)}
+          <span className="block text-[10px] font-normal text-muted-foreground">per hour</span>
+        </p>
+      </div>
+
+      <p className="mt-3 text-xs text-muted-foreground">
+        Effective from <span className="font-medium text-foreground">{fmtDate(rate.effective_from)}</span>
+        {rate.effective_to != null && (
+          <> until <span className="font-medium text-foreground">{fmtDate(rate.effective_to)}</span></>
+        )}
+        {' '}— overrides the whole role × tier grid for this employee on this trade.
+        {span && (
+          <> Global grid today: <span className="font-mono">AED {span.min}–{span.max}/h</span>.</>
+        )}
+      </p>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" onClick={onEdit}>
+          <Pencil size={13} /> Edit Rate
+        </Button>
+        <Button variant="ghost" size="sm" className="text-rose-500 hover:text-rose-600" onClick={onRemove}>
+          <Trash2 size={13} /> Remove
+        </Button>
+      </div>
+    </motion.section>
+  );
+}
+
+function AddCustomRateDialog({ open, onOpenChange, employee, trades, existing, isSuperAdmin }: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  employee: EmployeeVM | null;
+  trades: TradeWithRates[];
+  /** the employee's open custom-rate cards (to warn on replace) */
+  existing: EmployeeTradeRate[];
+  isSuperAdmin: boolean;
+}) {
+  const [tradeId, setTradeId] = useState<string>('__none__');
+  const [rate, setRate] = useState('');
+  const [effectiveFrom, setEffectiveFrom] = useState(localTodayYMD());
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTradeId('__none__');
+      setRate('');
+      setEffectiveFrom(localTodayYMD());
+    }
+  }, [open]);
+
+  if (!employee) return null;
+
+  const parsed = Number(rate);
+  const rateValid = rate.trim() !== '' && Number.isFinite(parsed) && parsed >= 0;
+  const existingCard = existing.find((c) => c.trade_id === tradeId) ?? null;
+  const activeTrades = trades.filter((t) => t.is_active);
+
+  const submit = async (): Promise<void> => {
+    if (tradeId === '__none__') { toast.error('Pick a trade for this custom rate'); return; }
+    if (!rateValid) { toast.error('Hourly rate must be 0 or more'); return; }
+    if (!effectiveFrom) { toast.error('Pick an effective date'); return; }
+    setSaving(true);
+    try {
+      await dataApi.upsertEmployeeTradeRate({
+        employee_id: employee.id,
+        trade_id: tradeId,
+        hourly_rate: round2(parsed),
+        effective_from: effectiveFrom,
+      });
+      toast.success('Custom rate saved', {
+        description: `${employee.full_name} — ${activeTrades.find((t) => t.id === tradeId)?.name ?? 'trade'} `
+          + `at AED ${round2(parsed).toFixed(2)}/h from ${fmtDate(effectiveFrom)}. `
+          + 'The Salary Sheet paints this trade teal.',
+      });
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save the custom rate');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!saving) onOpenChange(v); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Gem size={16} className="text-teal-500" /> Add Custom Rate
+          </DialogTitle>
+          <DialogDescription>
+            A flat hourly rate for {employee.full_name} on one trade — it replaces the whole
+            role × tier grid for that employee. Every other employee keeps the global rates.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label>Trade *</Label>
+            <Select value={tradeId} onValueChange={setTradeId}>
+              <SelectTrigger className="h-11 bg-card" aria-label="Trade for the custom rate"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {activeTrades.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>
+                    <span className="flex items-center gap-1.5">
+                      {t.name}
+                      {existing.some((c) => c.trade_id === t.id) && (
+                        <Gem size={11} className="text-teal-500" aria-label="already custom-rated" />
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {existingCard && (
+              <p className="text-[11px] text-amber-500">
+                {employee.full_name} already has a custom rate of AED {existingCard.hourly_rate.toFixed(2)}/h on this
+                trade — saving REPLACES it (the previous period closes the day before the new effective date).
+              </p>
+            )}
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label>Hourly rate (AED) *</Label>
+              <Input
+                type="number" min={0} step={0.25} inputMode="decimal"
+                className="h-11 bg-card font-mono"
+                placeholder="e.g. 12.5"
+                value={rate}
+                onChange={(e) => setRate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Effective from *</Label>
+              <Input
+                type="date"
+                className="h-11 bg-card"
+                value={effectiveFrom}
+                min={isSuperAdmin ? undefined : localTodayYMD()}
+                onChange={(e) => setEffectiveFrom(e.target.value)}
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {isSuperAdmin
+              ? 'Backdating re-prices earlier work in DRAFT payroll only — finalized payroll stays as paid.'
+              : 'Future dates are allowed; backdating requires a super admin.'}
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button
+            onClick={submit}
+            disabled={saving || tradeId === '__none__' || !rateValid || !effectiveFrom}
+            className="brand-gradient font-semibold text-white"
+          >
+            {saving ? <Loader2 size={15} className="mr-1 animate-spin" /> : <Plus size={15} className="mr-1" />}
+            Save Custom Rate
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditCustomRateDialog({ target, employee, open, onOpenChange, isSuperAdmin }: {
+  target: EmployeeTradeRate | null;
+  employee: EmployeeVM | null;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  isSuperAdmin: boolean;
+}) {
+  const [rate, setRate] = useState('');
+  const [effectiveFrom, setEffectiveFrom] = useState(localTodayYMD());
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open && target) {
+      setRate(String(target.hourly_rate));
+      setEffectiveFrom(localTodayYMD());
+    }
+  }, [open, target]);
+
+  if (!target || !employee) return null;
+
+  const parsed = Number(rate);
+  const rateValid = rate.trim() !== '' && Number.isFinite(parsed) && parsed >= 0;
+  const changed = rateValid && (round2(parsed) !== target.hourly_rate || effectiveFrom !== target.effective_from);
+
+  const submit = async (): Promise<void> => {
+    if (!rateValid) { toast.error('Hourly rate must be 0 or more'); return; }
+    if (!effectiveFrom) { toast.error('Pick an effective date'); return; }
+    if (!changed) { onOpenChange(false); return; }
+    setSaving(true);
+    try {
+      await dataApi.upsertEmployeeTradeRate({
+        employee_id: employee.id,
+        trade_id: target.trade_id,
+        hourly_rate: round2(parsed),
+        effective_from: effectiveFrom,
+      });
+      toast.success('Custom rate updated', {
+        description: `${target.trade_name} — AED ${round2(parsed).toFixed(2)}/h effective ${fmtDate(effectiveFrom)}. `
+          + 'Worked hours before that date keep their original rate.',
+      });
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update the custom rate');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!saving) onOpenChange(v); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Gem size={16} className="text-teal-500" /> {target.trade_name} — custom rate
+          </DialogTitle>
+          <DialogDescription>
+            {employee.full_name}. A change closes the previous period and starts a new one from
+            the effective date — historical payroll is never silently re-priced.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label>Hourly rate (AED) *</Label>
+            <Input
+              type="number" min={0} step={0.25} inputMode="decimal"
+              className="h-11 bg-card font-mono"
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Effective from *</Label>
+            <Input
+              type="date"
+              className="h-11 bg-card"
+              value={effectiveFrom}
+              min={isSuperAdmin ? undefined : localTodayYMD()}
+              onChange={(e) => setEffectiveFrom(e.target.value)}
+            />
+          </div>
+        </div>
+        {changed && (
+          <p className="text-xs text-teal-600 dark:text-teal-400">
+            AED {round2(parsed).toFixed(2)}/h effective {fmtDate(effectiveFrom)}
+            {effectiveFrom !== target.effective_from && ` (was ${fmtDate(target.effective_from)})`}.
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button onClick={submit} disabled={saving || !rateValid || !changed} className="brand-gradient font-semibold text-white">
+            {saving ? <Loader2 size={15} className="mr-1 animate-spin" /> : null} Save Change
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RemoveCustomRateDialog({ target, employee, open, onOpenChange }: {
+  target: EmployeeTradeRate | null;
+  employee: EmployeeVM | null;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const [removing, setRemoving] = useState(false);
+
+  if (!target || !employee) return null;
+
+  const confirm = async (): Promise<void> => {
+    setRemoving(true);
+    try {
+      await dataApi.deleteEmployeeTradeRate(employee.id, target.trade_id);
+      toast.success('Custom rate removed', {
+        description: `${employee.full_name} follows the global ${target.trade_name} rates again from today. `
+          + 'Past payroll keeps its price.',
+      });
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to remove the custom rate');
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!removing) onOpenChange(v); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove custom rate?</DialogTitle>
+          <DialogDescription>
+            {employee.full_name} — {target.trade_name} at AED {target.hourly_rate.toFixed(2)}/h.
+            From today the employee rejoins the GLOBAL rate grid for this trade; worked hours
+            before today keep the custom rate (the period is closed, not erased).
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={removing}>Cancel</Button>
+          <Button variant="destructive" onClick={confirm} disabled={removing}>
+            {removing ? <Loader2 size={15} className="mr-1 animate-spin" /> : <Trash2 size={15} className="mr-1" />}
+            Remove Card
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CustomRatesTab({ employees, trades, isSuperAdmin, bookLabel }: {
+  employees: EmployeeVM[] | null;
+  trades: TradeWithRates[] | null;
+  isSuperAdmin: boolean;
+  bookLabel: (t: TradeWithRates) => string;
+}) {
+  const customRatesVersion = useRealtimeVersion(['employee_trade_rate']);
+  const [allCustomRates, setAllCustomRates] = useState<EmployeeTradeRate[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<EmployeeTradeRate | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<EmployeeTradeRate | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    dataApi.listEmployeeTradeRates()
+      .then((rows) => { if (!cancelled) setAllCustomRates(rows); })
+      .catch(() => { if (!cancelled) setAllCustomRates([]); });
+    return () => { cancelled = true; };
+  }, [customRatesVersion]);
+
+  const customEmployeeIds = useMemo(
+    () => new Set((allCustomRates ?? []).map((r) => r.employee_id)),
+    [allCustomRates],
+  );
+
+  const selectable = useMemo(
+    () => (employees ?? []).filter((e) => e.status !== 'deleted'),
+    [employees],
+  );
+
+  // search by NAME or employee ID (position kept as a bonus match)
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const base = q === ''
+      ? selectable
+      : selectable.filter((e) =>
+        e.full_name.toLowerCase().includes(q)
+        || e.employee_code.toLowerCase().includes(q)
+        || (e.position ?? '').toLowerCase().includes(q));
+    // custom-rated employees first, then alphabetical; cap the no-query list
+    return [...base].sort((a, b) => {
+      const ca = customEmployeeIds.has(a.id) ? 0 : 1;
+      const cb = customEmployeeIds.has(b.id) ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      return a.full_name.localeCompare(b.full_name);
+    }).slice(0, q === '' ? 8 : 30);
+  }, [selectable, query, customEmployeeIds]);
+
+  const selected = useMemo(
+    () => selectable.find((e) => e.id === selectedId) ?? null,
+    [selectable, selectedId],
+  );
+  const cards = useMemo(
+    () => (allCustomRates ?? []).filter((r) => r.employee_id === selectedId),
+    [allCustomRates, selectedId],
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* search + employee picker */}
+      <div className="card-glow rounded-xl border bg-card p-5">
+        <h3 className="flex items-center gap-2 text-base font-semibold">
+          <Search size={15} className="text-brand" /> Find an employee
+        </h3>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Search by <span className="font-medium text-foreground">name or employee ID</span> — then manage
+          that employee&apos;s custom rate cards.
+          {allCustomRates && allCustomRates.length > 0 && (
+            <> {new Set(allCustomRates.map((r) => r.employee_id)).size} employee
+            {new Set(allCustomRates.map((r) => r.employee_id)).size === 1 ? '' : 's'} currently on custom rates.</>
+          )}
+        </p>
+        <div className="relative mt-3">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            id="custom-rate-search"
+            className="h-11 bg-card pl-9"
+            placeholder="Name or employee ID — e.g. Rajesh Kumar / PUL-2026-001"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        {employees === null ? (
+          <div className="mt-3 space-y-2">
+            <Skeleton className="h-12 rounded-lg" />
+            <Skeleton className="h-12 rounded-lg" />
+          </div>
+        ) : results.length === 0 ? (
+          <p className="mt-3 rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+            No employee matches “{query.trim()}”.
+          </p>
+        ) : (
+          <div className="mt-3 max-h-64 space-y-1.5 overflow-y-auto pr-1">
+            {results.map((e) => (
+              <button
+                key={e.id}
+                type="button"
+                onClick={() => setSelectedId(e.id)}
+                className={cn(
+                  'flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors',
+                  e.id === selectedId
+                    ? 'border-teal-500/40 bg-teal-500/[0.07]'
+                    : 'border-border/60 bg-card hover:bg-muted/40',
+                )}
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-brand/15 text-[11px] font-bold text-brand">
+                  {e.photo ? <img src={e.photo} alt="" className="size-full object-cover" /> : initials(e.full_name)}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 truncate text-sm font-medium">
+                    {e.full_name}
+                    {customEmployeeIds.has(e.id) && (
+                      <span className={cn('inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide', CUSTOM_RATE_BADGE)}>
+                        <Gem size={9} /> custom
+                      </span>
+                    )}
+                  </span>
+                  <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                    {e.employee_code} · {e.position ?? 'No position'}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right text-[11px] text-muted-foreground">
+                  {e.site_name ?? <span className="text-amber-500">Idle</span>}
+                </span>
+              </button>
+            ))}
+            {query.trim() === '' && selectable.length > 8 && (
+              <p className="px-1 pt-1 text-[11px] text-muted-foreground">
+                Showing 8 of {selectable.length} — type to narrow by name or ID.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* selected employee panel */}
+      {selected ? (
+        <motion.div
+          key={selected.id}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: EASE }}
+          className="space-y-4"
+        >
+          <div className="card-glow rounded-xl border bg-card p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-brand/15 text-sm font-bold text-brand">
+                  {selected.photo ? <img src={selected.photo} alt="" className="size-full object-cover" /> : initials(selected.full_name)}
+                </span>
+                <div>
+                  <h3 className="text-lg font-semibold">{selected.full_name}</h3>
+                  <p className="font-mono text-[11px] text-muted-foreground">
+                    {selected.employee_code} · {selected.position ?? 'No position'} · {selected.site_name ?? 'Idle'}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Current trade:{' '}
+                    <span className="font-medium text-foreground">{selected.trade_name ?? 'none'}</span>
+                    {' '}({ROLE_LABEL[selected.salary_role] ?? selected.salary_role})
+                    — without a card the global grid prices every trade.
+                  </p>
+                </div>
+              </div>
+              <Button onClick={() => setAddOpen(true)} className="brand-gradient font-semibold text-white">
+                <Plus size={15} className="mr-1.5" /> Add Custom Rate
+              </Button>
+            </div>
+          </div>
+
+          {allCustomRates === null ? (
+            <div className="grid gap-4 md:grid-cols-2">
+              <Skeleton className="h-44 rounded-xl" />
+              <Skeleton className="h-44 rounded-xl" />
+            </div>
+          ) : cards.length === 0 ? (
+            <EmptyState
+              icon={<Gem size={22} className="text-teal-500" />}
+              title="No custom rates — global rates apply"
+              description={`${selected.full_name} follows the global trade rate system (role × experience tier per trade). Add a card to give one trade a negotiated flat rate for this employee only.`}
+            />
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              {cards.map((c) => {
+                const t = trades?.find((x) => x.id === c.trade_id);
+                return (
+                  <CustomRateCard
+                    key={c.id}
+                    rate={c}
+                    trade={t}
+                    isCurrentTrade={c.trade_id === selected.trade_id}
+                    bookLabel={t ? bookLabel(t) : 'Unknown book'}
+                    onEdit={() => setEditTarget(c)}
+                    onRemove={() => setRemoveTarget(c)}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </motion.div>
+      ) : (
+        <EmptyState
+          icon={<Gem size={22} className="text-teal-500" />}
+          title="Pick an employee to manage their custom rates"
+          description="Custom rates are per-employee trade price overrides — negotiated flat hourly rates that replace the global role × tier grid for that employee on that trade. Everyone else keeps following the global rates system."
+        />
+      )}
+
+      <AddCustomRateDialog
+        open={addOpen}
+        onOpenChange={setAddOpen}
+        employee={selected}
+        trades={trades ?? []}
+        existing={cards}
+        isSuperAdmin={isSuperAdmin}
+      />
+      <EditCustomRateDialog
+        target={editTarget}
+        employee={selected}
+        open={editTarget !== null}
+        onOpenChange={(v) => { if (!v) setEditTarget(null); }}
+        isSuperAdmin={isSuperAdmin}
+      />
+      <RemoveCustomRateDialog
+        target={removeTarget}
+        employee={selected}
+        open={removeTarget !== null}
+        onOpenChange={(v) => { if (!v) setRemoveTarget(null); }}
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 export function TradePage() {
-  const realtimeVersion = useRealtimeVersion(['trades', 'trade_rate_history', 'payroll_period', 'payroll_employee', 'employee', 'site', 'branch']);
+  const realtimeVersion = useRealtimeVersion(['trades', 'trade_rate_history', 'employee_trade_rate', 'payroll_period', 'payroll_employee', 'employee', 'site', 'branch']);
   const isSuperAdmin = useAuthStore((s) => s.user?.role) === 'super_admin';
 
   const [trades, setTrades] = useState<TradeWithRates[] | null>(null);
@@ -974,7 +1592,7 @@ export function TradePage() {
       <SectionTitle
         icon={<Wrench size={16} />}
         title="Trade / Deduction Management"
-        sub="Branch-owned trades & effective-dated hourly rates — plus the configurable absent deduction rule"
+        sub="Branch-owned trades & effective-dated rates, the absent deduction rule, and per-employee custom rates"
       />
 
       <Tabs defaultValue="trades" className="space-y-4">
@@ -984,6 +1602,9 @@ export function TradePage() {
           </TabsTrigger>
           <TabsTrigger value="deductions">
             <Percent size={14} className="mr-1.5" /> Deductions
+          </TabsTrigger>
+          <TabsTrigger value="custom-rates">
+            <Gem size={14} className="mr-1.5" /> Custom Rates
           </TabsTrigger>
         </TabsList>
 
@@ -1068,6 +1689,16 @@ export function TradePage() {
         {/* ---- DEDUCTIONS tab (Deduction Management) ---------------------- */}
         <TabsContent value="deductions">
           <DeductionSettingsCard />
+        </TabsContent>
+
+        {/* ---- CUSTOM RATES tab (per-employee trade rate overrides) -------- */}
+        <TabsContent value="custom-rates">
+          <CustomRatesTab
+            employees={employees}
+            trades={trades}
+            isSuperAdmin={isSuperAdmin}
+            bookLabel={bookLabel}
+          />
         </TabsContent>
       </Tabs>
 

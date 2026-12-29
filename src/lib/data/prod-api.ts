@@ -81,6 +81,8 @@ import {
   type TradeInput,
   type TradeRate,
   type TradeRateInput,
+  type EmployeeTradeRate,
+  type EmployeeTradeRateInput,
   type TerminationLetter,
   type TerminationLetterVM,
   type TerminationNoticeBasis,
@@ -217,6 +219,7 @@ function ensureRealtimeChannel(): void {
     'trades',
     'trade_rate_history',
     'employee_salary_assignment',
+    'employee_trade_rate',
     'payroll_period',
     'payroll_employee',
     'attendance_share_link',
@@ -1648,6 +1651,45 @@ export const prodApi = {
       p_effective_from: effectiveFrom,
     });
     assertOk(error);
+  },
+
+  // ---- CUSTOM RATES (Trade / Ded Management → Custom Rates tab, 20270104) ---
+  async listEmployeeTradeRates(employeeId?: string | null): Promise<EmployeeTradeRate[]> {
+    const { data, error } = await sb().rpc('list_employee_trade_rates', {
+      p_employee_id: employeeId ?? null,
+    });
+    assertOk(error);
+    return ((data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
+      id: r.id as string,
+      employee_id: r.employee_id as string,
+      trade_id: r.trade_id as string,
+      trade_name: (r.trade_name as string | null) ?? 'Unknown trade',
+      hourly_rate: Number(r.hourly_rate ?? 0),
+      effective_from: r.effective_from as string,
+      effective_to: (r.effective_to as string | null) ?? null,
+      created_at: r.created_at as string,
+    }));
+  },
+
+  async upsertEmployeeTradeRate(input: EmployeeTradeRateInput): Promise<void> {
+    const { error } = await sb().rpc('upsert_employee_trade_rate', {
+      p_employee_id: input.employee_id,
+      p_trade_id: input.trade_id,
+      p_hourly_rate: input.hourly_rate,
+      p_effective_from: input.effective_from,
+    });
+    assertOk(error);
+    // own-write refresh (realtime covers other viewers)
+    notifyLocal(['employee_trade_rate', 'payroll_period', 'payroll_employee']);
+  },
+
+  async deleteEmployeeTradeRate(employeeId: string, tradeId: string): Promise<void> {
+    const { error } = await sb().rpc('delete_employee_trade_rate', {
+      p_employee_id: employeeId,
+      p_trade_id: tradeId,
+    });
+    assertOk(error);
+    notifyLocal(['employee_trade_rate', 'payroll_period', 'payroll_employee']);
   },
 
   // ---- absent deduction settings (Trade Management → Deductions tab) ----------

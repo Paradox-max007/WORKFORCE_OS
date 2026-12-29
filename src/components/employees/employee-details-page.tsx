@@ -13,7 +13,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft, BadgeCheck, Banknote, Bell, Briefcase, CalendarCheck, ChevronLeft,
   ChevronRight, Clock3, CreditCard, Crown, Eye, FileDown, FileSignature, FileText,
-  HardHat, HeartPulse, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, ShieldCheck, Stamp, Tent,
+  Gem, HardHat, HeartPulse, Loader2, MapPin, IdCard, MessageCircle, Pencil, Plane, Plus, Printer, RotateCcw, ShieldCheck, Stamp, Tent,
   Trash2, TriangleAlert, UserRound, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -2097,7 +2097,14 @@ export function EmployeeDetailsPage() {
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Applicable rate</p>
                     <p className="mt-0.5 font-medium">
                       {eligibility.current_rate != null
-                        ? <span className="font-semibold text-brand">AED {eligibility.current_rate.toFixed(2)}/hour</span>
+                        ? <span className={cn('font-semibold', eligibility.has_custom_rate ? 'text-teal-600 dark:text-teal-400' : 'text-brand')}>
+                            AED {eligibility.current_rate.toFixed(2)}/hour
+                            {eligibility.has_custom_rate && (
+                              <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+                                <Gem size={9} className="inline" /> custom rate
+                              </span>
+                            )}
+                          </span>
                         : <span className="text-amber-600 dark:text-amber-400" title="Assign a trade with configured rates to price this employee's hours.">
                             {eligibility.trade_id ? 'Rate not configured' : 'No trade assigned'}
                           </span>}

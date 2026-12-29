@@ -44,7 +44,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   BadgeCheck, Banknote, Check, ChevronDown, ChevronRight, ChevronUp, ClipboardCheck, Clock, Eye,
-  FileSpreadsheet, GitBranch, History, Loader2, Lock, LockOpen, Pencil, PencilLine, Pill, RotateCcw, Search,
+  FileSpreadsheet, Gem, GitBranch, History, Loader2, Lock, LockOpen, Pencil, PencilLine, Pill, RotateCcw, Search,
   TriangleAlert, UserX, Users, Wallet, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -101,6 +101,11 @@ const FILTER_NONE = '__none__';
 
 /** sentinel for "no trade" in the edit-mode dropdown (Radix needs non-empty values) */
 const NO_TRADE = '__none__';
+
+/** TEAL is THE custom-rate color (Trade / Ded Management → Custom Rates tab,
+ *  20270104) — used nowhere else in the system, so a custom-priced trade is
+ *  recognizable at a glance. */
+const CUSTOM_RATE_BADGE = 'border-teal-500/30 bg-teal-500/10 text-teal-600 dark:text-teal-400';
 
 type SiteRow = SalarySheetSiteGroup['rows'][number];
 type SiteDraft = { hours: string; rate: string; gross: string };
@@ -169,14 +174,15 @@ function LinesDialog({ employee, siteName, open, onOpenChange }: {
   if (!employee) return null;
 
   // group consecutive same-rate segments for a readable breakdown
-  const groups: { key: string; role: string; tier: string; rate: number; hours: number; gross: number; site: string }[] = [];
+  const groups: { key: string; role: string; tier: string; rate: number; hours: number; gross: number; site: string; custom: boolean }[] = [];
   lines.forEach((l) => {
-    const key = `${l.site_name}|${l.salary_role}|${l.experience_tier}|${l.hourly_rate}`;
+    const key = `${l.site_name}|${l.salary_role}|${l.experience_tier}|${l.hourly_rate}|${l.is_custom_rate ? 'c' : 'g'}`;
     const g = groups.find((x) => x.key === key);
     if (g) { g.hours += l.hours; g.gross += l.gross_amount; }
     else groups.push({
       key, role: l.salary_role, tier: l.experience_tier, rate: l.hourly_rate,
       hours: l.hours, gross: l.gross_amount, site: l.site_name,
+      custom: Boolean(l.is_custom_rate),
     });
   });
 
@@ -196,11 +202,18 @@ function LinesDialog({ employee, siteName, open, onOpenChange }: {
             </p>
           )}
           {groups.map((g) => (
-            <div key={g.key} className="rounded-lg border bg-muted/20 p-3">
-              <p className="text-sm font-semibold">{ROLE_LABEL[g.role] ?? g.role} — {TIER_LABEL[g.tier] ?? g.tier}</p>
+            <div key={g.key} className={cn('rounded-lg border p-3', g.custom ? 'border-teal-500/25 bg-teal-500/[0.06]' : 'bg-muted/20')}>
+              <p className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
+                {ROLE_LABEL[g.role] ?? g.role} — {TIER_LABEL[g.tier] ?? g.tier}
+                {g.custom && (
+                  <span className={cn('inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide', CUSTOM_RATE_BADGE)}>
+                    <Gem size={9} /> custom rate
+                  </span>
+                )}
+              </p>
               <p className="mt-0.5 font-mono text-xs text-muted-foreground">{g.site}</p>
               <p className="mt-1 font-mono text-sm">
-                {fmtHrs(g.hours)} h × {fmtMoney(g.rate)} = <span className="font-semibold text-brand">{fmtMoney(g.gross)}</span>
+                {fmtHrs(g.hours)} h × <span className={cn(g.custom && 'font-semibold text-teal-600 dark:text-teal-400')}>{fmtMoney(g.rate)}</span> = <span className="font-semibold text-brand">{fmtMoney(g.gross)}</span>
               </p>
             </div>
           ))}
@@ -441,26 +454,44 @@ function SiteGroup({
                         <TableCell className={cn('text-xs', editMode ? 'table-cell' : 'hidden lg:table-cell')}>
                           {(() => {
                             const ts = tradeStateOf(r.employee_id);
+                            // a custom (per-employee) rate priced this row's
+                            // trade — teal chip, THE custom-rate color
+                            const customChip = r.lines.some((l) => l.is_custom_rate) ? (
+                              <span
+                                className={cn('ml-1 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide', CUSTOM_RATE_BADGE)}
+                                title="Priced by a CUSTOM per-employee rate (Trade / Ded Management → Custom Rates)"
+                              >
+                                <Gem size={9} /> custom
+                              </span>
+                            ) : null;
                             if (!ts.editable) {
-                              return r.trade_name ?? <span className="text-amber-500">no trade</span>;
+                              return (
+                                <>
+                                  {r.trade_name ?? <span className="text-amber-500">no trade</span>}
+                                  {customChip}
+                                </>
+                              );
                             }
                             return (
-                              <Select
-                                value={ts.value ?? NO_TRADE}
-                                onValueChange={(v) => onTradeChange(r.employee_id, v === NO_TRADE ? null : v)}
-                              >
-                                <SelectTrigger className="h-8 w-36 bg-card text-xs" aria-label={`Trade of ${r.full_name}`}>
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value={NO_TRADE}>No trade</SelectItem>
-                                  {tradeOptions.map((t) => (
-                                    <SelectItem key={t.id} value={t.id}>
-                                      {tradeLabelOf(t)}{t.is_active ? '' : ' (inactive)'}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
+                              <span className="inline-flex flex-col gap-1">
+                                <Select
+                                  value={ts.value ?? NO_TRADE}
+                                  onValueChange={(v) => onTradeChange(r.employee_id, v === NO_TRADE ? null : v)}
+                                >
+                                  <SelectTrigger className="h-8 w-36 bg-card text-xs" aria-label={`Trade of ${r.full_name}`}>
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value={NO_TRADE}>No trade</SelectItem>
+                                    {tradeOptions.map((t) => (
+                                      <SelectItem key={t.id} value={t.id}>
+                                        {tradeLabelOf(t)}{t.is_active ? '' : ' (inactive)'}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                                {customChip}
+                              </span>
                             );
                           })()}
                         </TableCell>
@@ -716,7 +747,7 @@ function SiteGroup({
 // Page
 // ---------------------------------------------------------------------------
 export function SalarySheetPage() {
-  const realtimeVersion = useRealtimeVersion(['payroll_period', 'payroll_employee', 'attendance', 'employee', 'trade_rate_history', 'medicine_record']);
+  const realtimeVersion = useRealtimeVersion(['payroll_period', 'payroll_employee', 'attendance', 'employee', 'trade_rate_history', 'employee_trade_rate', 'medicine_record']);
   // branch/site scoping data — powers the BRANCH dropdown in the top row
   const branchVersion = useRealtimeVersion(['site', 'branch', 'admin_branch', 'admin_site', 'profiles']);
   const isSuperAdmin = useAuthStore((s) => s.user?.role) === 'super_admin';

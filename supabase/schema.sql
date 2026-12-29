@@ -2289,6 +2289,26 @@ create table if not exists public.trade_rate_history (
 create index if not exists idx_trade_rate_trade on public.trade_rate_history(trade_id);
 create index if not exists idx_trade_rate_cell on public.trade_rate_history(trade_id, salary_role, experience_tier, effective_from);
 
+-- 1c-2. CUSTOM RATES — per-employee × trade flat hourly rate override
+-- (Trade / Deduction Management → Custom Rates tab, 20270104). A custom rate
+-- replaces the WHOLE role × tier grid for that employee on that trade;
+-- effective-dated like trade_rate_history so history keeps its price.
+create table if not exists public.employee_trade_rate (
+  id             uuid primary key default gen_random_uuid(),
+  employee_id    uuid not null references public.employee(id) on delete cascade,
+  trade_id       uuid not null references public.trades(id) on delete cascade,
+  hourly_rate    numeric(10,2) not null check (hourly_rate >= 0),
+  effective_from date not null,
+  effective_to   date,
+  created_by     uuid,
+  created_at     timestamptz not null default now(),
+  -- single-day periods (from = to) are valid: closing a rate that started
+  -- TODAY ahead of a change effective TOMORROW yields from = to = today
+  check (effective_to is null or effective_to >= effective_from)
+);
+create index if not exists idx_emp_trade_rate_lookup
+  on public.employee_trade_rate(employee_id, trade_id, effective_from);
+
 -- 1d. Effective-dated employee trade/role assignments ------------------------
 -- Changing trade or salary role mid-month keeps old work at the old
 -- classification — the old assignment applies before the effective date.
@@ -2386,7 +2406,10 @@ create table if not exists public.payroll_salary_line (
   experience_tier     text not null check (experience_tier in ('below_threshold', 'qualified')),
   hours               numeric(12,2) not null check (hours > 0),
   hourly_rate         numeric(10,2) not null,
-  gross_amount        numeric(12,2) not null
+  gross_amount        numeric(12,2) not null,
+  -- true → priced by a CUSTOM per-employee rate (Custom Rates tab); the
+  -- Salary Sheet paints these lines teal (20270104)
+  is_custom_rate      boolean not null default false
 );
 create index if not exists idx_payroll_line_emp on public.payroll_salary_line(payroll_employee_id);
 
@@ -2533,6 +2556,7 @@ alter table public.payroll_employee_site   enable row level security;
 alter table public.payroll_salary_line     enable row level security;
 alter table public.payroll_audit_log       enable row level security;
 alter table public.trade_rate_audit_log    enable row level security;
+alter table public.employee_trade_rate     enable row level security;
 
 drop policy if exists trades_select on public.trades;
 create policy trades_select on public.trades for select using (public.is_staff());
@@ -2630,6 +2654,7 @@ declare
   v_current jsonb;
   v_current_rate numeric;
   v_tier text;
+  v_custom_rate numeric;
 begin
   if not public.has_menu_permission('salary_sheet')
      and not public.has_menu_permission('employees') then
@@ -2680,13 +2705,20 @@ begin
     end if;
   end if;
 
-  -- current applicable rate (trade × role × current tier, as of v_as_of)
+  -- current applicable rate — a CUSTOM rate (per-employee × trade) wins over
+  -- the trade's role × tier grid cell
   v_current := public.emp_trade_on_date(p_employee_id, v_as_of);
   if (v_current->>'trade_id') is not null then
-    v_tier := case when v_qual_date is not null and v_as_of >= v_qual_date
-                   then 'qualified' else 'below_threshold' end;
-    v_current_rate := public.trade_rate_on(
-      (v_current->>'trade_id')::uuid, v_current->>'salary_role', v_tier, v_as_of);
+    v_custom_rate := public.employee_rate_on(
+      p_employee_id, (v_current->>'trade_id')::uuid, v_as_of);
+    if v_custom_rate is not null then
+      v_current_rate := v_custom_rate;
+    else
+      v_tier := case when v_qual_date is not null and v_as_of >= v_qual_date
+                     then 'qualified' else 'below_threshold' end;
+      v_current_rate := public.trade_rate_on(
+        (v_current->>'trade_id')::uuid, v_current->>'salary_role', v_tier, v_as_of);
+    end if;
   end if;
 
   return jsonb_build_object(
@@ -2711,10 +2743,10 @@ begin
                                then coalesce((select name from public.trades where id = (v_current->>'trade_id')::uuid), null)
                           end,
     'salary_role',        coalesce(v_current->>'salary_role', emp.salary_role),
-    'current_rate',       v_current_rate
+    'current_rate',       v_current_rate,
+    'has_custom_rate',    v_custom_rate is not null
   );
-end; $$;
--- Assignment history for one employee (newest first).
+end; $$;-- Assignment history for one employee (newest first).
 create or replace function public.get_employee_salary_history(p_employee_id uuid)
 returns jsonb language plpgsql stable
 security definer set search_path = public
@@ -7868,6 +7900,7 @@ declare
   v_b numeric; v_q numeric;   -- below-threshold / qualified hours of the record
   v_day_qualified boolean;
   v_rate numeric;
+  v_custom numeric;           -- per-employee custom rate in force that day
   v_assignment jsonb;
   v_trade_id uuid; v_role text; v_trade_name text;
   v_site_id uuid; v_site_name text;
@@ -7937,34 +7970,54 @@ begin
         -- site_name_snapshot the moment such an employee got a trade.
         v_trade_name := coalesce((select t.name from public.trades t where t.id = v_trade_id), 'No trade');
         v_site_name  := coalesce((select s.name from public.site s where s.id = r.site_id), 'No site');
-        -- below-threshold segment
-        if v_b > 0 then
-          v_rate := public.trade_rate_on(v_trade_id, v_role, 'below_threshold', r.date);
-          if v_rate is null then v_unrated := v_unrated + v_b;
-          else
-            v_line := jsonb_build_object(
-              'site_id', r.site_id, 'site_name', v_site_name, 'date', r.date,
-              'trade_id', v_trade_id, 'trade_name', v_trade_name,
-              'salary_role', v_role, 'experience_tier', 'below_threshold',
-              'hours', round(v_b, 2), 'hourly_rate', v_rate,
-              'gross_amount', round(v_b * v_rate, 2));
-            v_lines := v_lines || v_line;
-            v_gross := v_gross + (v_line->>'gross_amount')::numeric;
+
+        -- CUSTOM RATE in force for this employee × trade on this date?
+        -- It overrides the whole role × tier grid: ONE line for all the
+        -- day's hours (the tier label reflects the day's qualification).
+        v_custom := public.employee_rate_on(p_employee_id, v_trade_id, r.date);
+        if v_custom is not null then
+          v_line := jsonb_build_object(
+            'site_id', r.site_id, 'site_name', v_site_name, 'date', r.date,
+            'trade_id', v_trade_id, 'trade_name', v_trade_name,
+            'salary_role', v_role,
+            'experience_tier', case when v_day_qualified then 'qualified' else 'below_threshold' end,
+            'hours', round(r.hours, 2), 'hourly_rate', v_custom,
+            'gross_amount', round(r.hours * v_custom, 2),
+            'is_custom_rate', true);
+          v_lines := v_lines || v_line;
+          v_gross := v_gross + (v_line->>'gross_amount')::numeric;
+        else
+          -- below-threshold segment
+          if v_b > 0 then
+            v_rate := public.trade_rate_on(v_trade_id, v_role, 'below_threshold', r.date);
+            if v_rate is null then v_unrated := v_unrated + v_b;
+            else
+              v_line := jsonb_build_object(
+                'site_id', r.site_id, 'site_name', v_site_name, 'date', r.date,
+                'trade_id', v_trade_id, 'trade_name', v_trade_name,
+                'salary_role', v_role, 'experience_tier', 'below_threshold',
+                'hours', round(v_b, 2), 'hourly_rate', v_rate,
+                'gross_amount', round(v_b * v_rate, 2),
+                'is_custom_rate', false);
+              v_lines := v_lines || v_line;
+              v_gross := v_gross + (v_line->>'gross_amount')::numeric;
+            end if;
           end if;
-        end if;
-        -- qualified segment
-        if v_q > 0 then
-          v_rate := public.trade_rate_on(v_trade_id, v_role, 'qualified', r.date);
-          if v_rate is null then v_unrated := v_unrated + v_q;
-          else
-            v_line := jsonb_build_object(
-              'site_id', r.site_id, 'site_name', v_site_name, 'date', r.date,
-              'trade_id', v_trade_id, 'trade_name', v_trade_name,
-              'salary_role', v_role, 'experience_tier', 'qualified',
-              'hours', round(v_q, 2), 'hourly_rate', v_rate,
-              'gross_amount', round(v_q * v_rate, 2));
-            v_lines := v_lines || v_line;
-            v_gross := v_gross + (v_line->>'gross_amount')::numeric;
+          -- qualified segment
+          if v_q > 0 then
+            v_rate := public.trade_rate_on(v_trade_id, v_role, 'qualified', r.date);
+            if v_rate is null then v_unrated := v_unrated + v_q;
+            else
+              v_line := jsonb_build_object(
+                'site_id', r.site_id, 'site_name', v_site_name, 'date', r.date,
+                'trade_id', v_trade_id, 'trade_name', v_trade_name,
+                'salary_role', v_role, 'experience_tier', 'qualified',
+                'hours', round(v_q, 2), 'hourly_rate', v_rate,
+                'gross_amount', round(v_q * v_rate, 2),
+                'is_custom_rate', false);
+              v_lines := v_lines || v_line;
+              v_gross := v_gross + (v_line->>'gross_amount')::numeric;
+            end if;
           end if;
         end if;
       end if;
@@ -7986,8 +8039,7 @@ begin
     'gross_salary',             round(v_gross, 2),
     'lines',                    v_lines
   );
-end; $$;
--- ---------------------------------------------------------------------------
+end; $$;-- ---------------------------------------------------------------------------
 -- 2. payroll_upsert_employee — same body as 20261104, with the snapshot
 --    columns coalesced so a NULL name can never reach the NOT NULL tables
 --    (defence in depth on top of the fixed calculation above).
@@ -9201,32 +9253,16 @@ declare
   v_key text;
   v_sites jsonb := '{}'::jsonb;   -- coalesced site key → aggregate object
   v_agg jsonb;
-  v_absent_deduction numeric := 0;
 begin
   if not public.has_menu_permission('salary_sheet')
      and not public.has_menu_permission('payroll') then
     raise exception 'Access denied';
   end if;
 
-  -- THE SHEET RECORD HAS PRIORITY: a settlement edited by hand in the Salary
-  -- Sheet is never recalculated until reset_payroll_employee_auto is used.
-  if exists (select 1 from public.payroll_employee pe
-             where pe.payroll_period_id = p_period.id
-               and pe.employee_id = p_employee_id
-               and pe.manually_edited) then
-    return;
-  end if;
-
   select e.*, t.name as trade_name into emp
   from public.employee e left join public.trades t on t.id = e.trade_id
   where e.id = p_employee_id and e.status <> 'deleted';
   if emp.id is null then return; end if;
-
-  -- ABSENT DEDUCTION — the configured rule (Deduction Management). When the
-  -- stored row was EDITED on the Payroll page the flag keeps the actual
-  -- amount (see the conflict update below).
-  v_absent_deduction := public.absent_deduction_for(
-    p_employee_id, p_period.year, p_period.month);
 
   calc := public.calculate_employee_payroll(p_employee_id, p_period.year, p_period.month);
 
@@ -9272,13 +9308,12 @@ begin
     v_sites := jsonb_set(v_sites, array['__none__'], v_agg);
   end if;
 
-  -- upsert the employee settlement row (adjustments preserved; an EDITED
-  -- absent deduction is preserved too — the Payroll page value has priority)
+  -- upsert the employee settlement row (adjustments preserved)
   insert into public.payroll_employee (
     payroll_period_id, employee_id,
     opening_lifetime_hours, closing_lifetime_hours,
     total_hours, unrated_hours, unassigned_hours, gross_salary,
-    trade_id_snapshot, salary_role_snapshot, absent_deduction, net_salary
+    trade_id_snapshot, salary_role_snapshot, net_salary
   ) values (
     p_period.id, p_employee_id,
     (calc->>'opening_lifetime_hours')::numeric, (calc->>'closing_lifetime_hours')::numeric,
@@ -9286,8 +9321,7 @@ begin
     (calc->>'unrated_hours')::numeric, (calc->>'unassigned_hours')::numeric,
     (calc->>'gross_salary')::numeric,
     emp.trade_id, emp.salary_role,
-    v_absent_deduction,
-    round((calc->>'gross_salary')::numeric - v_absent_deduction, 2)
+    (calc->>'gross_salary')::numeric
   )
   on conflict (payroll_period_id, employee_id) do update set
     opening_lifetime_hours = excluded.opening_lifetime_hours,
@@ -9298,15 +9332,9 @@ begin
     gross_salary           = excluded.gross_salary,
     trade_id_snapshot      = excluded.trade_id_snapshot,
     salary_role_snapshot   = excluded.salary_role_snapshot,
-    absent_deduction       = case when public.payroll_employee.absent_deduction_edited
-                                  then public.payroll_employee.absent_deduction
-                                  else excluded.absent_deduction end,
     net_salary             = excluded.gross_salary
                               - public.payroll_employee.advance
-                              - public.payroll_employee.deduction
-                              - (case when public.payroll_employee.absent_deduction_edited
-                                      then public.payroll_employee.absent_deduction
-                                      else excluded.absent_deduction end),
+                              - public.payroll_employee.deduction,
     updated_at             = now()
   returning * into v_pe;
   v_pe_id := v_pe.id;
@@ -9342,7 +9370,7 @@ begin
     insert into public.payroll_salary_line (
       payroll_employee_id, site_id, site_name_snapshot, attendance_date,
       trade_id, trade_name_snapshot, salary_role_snapshot, experience_tier,
-      hours, hourly_rate, gross_amount
+      hours, hourly_rate, gross_amount, is_custom_rate
     ) values (
       v_pe_id,
       (v_line->>'site_id')::uuid,
@@ -9354,11 +9382,11 @@ begin
       v_line->>'experience_tier',
       (v_line->>'hours')::numeric,
       (v_line->>'hourly_rate')::numeric,
-      (v_line->>'gross_amount')::numeric
+      (v_line->>'gross_amount')::numeric,
+      coalesce((v_line->>'is_custom_rate')::boolean, false)
     );
   end loop;
 end; $$;
-
 -- ---------------------------------------------------------------------------
 -- 4. update_salary_sheet_row — 20261111b body + the SAME absent-deduction
 --    rule in the settlement step: payload key 'absent_deduction' stores the
@@ -11180,7 +11208,8 @@ begin
                   'salary_role', l.salary_role_snapshot,
                   'experience_tier', l.experience_tier,
                   'hours', l.hours, 'hourly_rate', l.hourly_rate,
-                  'gross_amount', l.gross_amount) order by l.attendance_date), '[]'::jsonb)
+                  'gross_amount', l.gross_amount,
+                  'is_custom_rate', l.is_custom_rate) order by l.attendance_date), '[]'::jsonb)
                 from public.payroll_salary_line l
                 where l.payroll_employee_id = pe.id
                   and (l.site_id is not distinct from r.site_id)),
@@ -11241,7 +11270,8 @@ begin
                     'salary_role', l.salary_role_snapshot,
                     'experience_tier', l.experience_tier,
                     'hours', l.hours, 'hourly_rate', l.hourly_rate,
-                    'gross_amount', l.gross_amount) order by l.attendance_date), '[]'::jsonb)
+                    'gross_amount', l.gross_amount,
+                    'is_custom_rate', l.is_custom_rate) order by l.attendance_date), '[]'::jsonb)
                   from public.payroll_salary_line l
                   where l.payroll_employee_id = pe.id
                     and l.site_id is null),
@@ -11429,7 +11459,8 @@ begin
                             'salary_role', l.salary_role_snapshot,
                             'experience_tier', l.experience_tier,
                             'hours', l.hours, 'hourly_rate', l.hourly_rate,
-                            'gross_amount', l.gross_amount) order by l.attendance_date), '[]'::jsonb)
+                            'gross_amount', l.gross_amount,
+                            'is_custom_rate', l.is_custom_rate) order by l.attendance_date), '[]'::jsonb)
                           from public.payroll_salary_line l
                           where l.payroll_employee_id = pe.id
                             and (l.site_id is not distinct from s.site_id))
@@ -11457,8 +11488,7 @@ begin
     'employees', v_employees,
     'audit', v_audit
   );
-end; $$;
--- ---------------------------------------------------------------------------
+end; $$;-- ---------------------------------------------------------------------------
 -- 4. DATA MIGRATION — legacy carryovers become advance book records.
 --    Before this migration the carryover wrote STRAIGHT into the next
 --    month's payroll_employee.advance (+ note). Those amounts are converted
@@ -12727,6 +12757,180 @@ begin
   return jsonb_build_object('id', v_period.id, 'year', v_period.year,
     'month', v_period.month, 'status', v_period.status);
 end; $$;
+
+-- ============================================================================
+-- 15. CUSTOM RATES RPCs (20270104 — Trade / Ded Management → Custom Rates)
+-- ============================================================================
+-- 2. Effective-dated lookup (custom rate for employee × trade on a date)
+-- ---------------------------------------------------------------------------
+create or replace function public.employee_rate_on(
+  p_employee_id uuid, p_trade_id uuid, p_date date
+) returns numeric language sql stable
+security definer set search_path = public
+as $$
+  select r.hourly_rate
+  from public.employee_trade_rate r
+  where r.employee_id = p_employee_id
+    and r.trade_id = p_trade_id
+    and r.effective_from <= p_date
+    and (r.effective_to is null or r.effective_to >= p_date)
+  order by r.effective_from desc limit 1;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 3. list_employee_trade_rates — the Custom Rates tab's card list.
+--    Returns the ACTIVE periods (in force today — open OR capped by a
+--    future-scheduled change — plus future-scheduled ones); names are NOT
+--    embedded (the client resolves them from its permission-scoped employee
+--    list — no cross-branch name leakage). p_employee_id null → everyone.
+-- ---------------------------------------------------------------------------
+create or replace function public.list_employee_trade_rates(
+  p_employee_id uuid default null
+) returns jsonb language plpgsql stable
+security definer set search_path = public
+as $$
+begin
+  if not public.has_menu_permission('trade_management') then
+    raise exception 'Access denied';
+  end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', r.id,
+      'employee_id', r.employee_id,
+      'trade_id', r.trade_id,
+      'trade_name', t.name,
+      'hourly_rate', r.hourly_rate,
+      'effective_from', r.effective_from,
+      'effective_to', r.effective_to,
+      'created_at', r.created_at
+    ) order by r.effective_from)
+    from public.employee_trade_rate r
+    join public.trades t on t.id = r.trade_id
+    where (r.effective_to is null or r.effective_to >= current_date)
+      and (p_employee_id is null or r.employee_id = p_employee_id)
+  ), '[]'::jsonb);
+end; $$;
+
+-- ---------------------------------------------------------------------------
+-- 4. upsert_employee_trade_rate — add a card / change a rate.
+--    Same period semantics as update_trade_rates: a rate scheduled for
+--    exactly this date replaces the old one, a strictly future-scheduled
+--    rate caps the new period, and the currently open period closes the day
+--    before the new effective date.
+-- ---------------------------------------------------------------------------
+create or replace function public.upsert_employee_trade_rate(
+  p_employee_id uuid, p_trade_id uuid,
+  p_hourly_rate numeric, p_effective_from date default null
+) returns void language plpgsql volatile
+security definer set search_path = public
+as $$
+declare
+  v_actor text;
+  v_eff date := coalesce(p_effective_from, current_date);
+  v_cap date;
+begin
+  if not public.has_menu_permission('trade_management') then
+    raise exception 'Access denied';
+  end if;
+  if not exists (select 1 from public.employee e
+                 where e.id = p_employee_id and e.status <> 'deleted') then
+    raise exception 'Employee not found';
+  end if;
+  if not exists (select 1 from public.trades where id = p_trade_id) then
+    raise exception 'Trade not found';
+  end if;
+  if p_hourly_rate is null or p_hourly_rate < 0 then
+    raise exception 'Hourly rate must be 0 or more';
+  end if;
+  if v_eff < current_date and not public.is_super_admin() then
+    raise exception 'Only super admins can backdate custom rate changes';
+  end if;
+
+  select coalesce(name, email) into v_actor from public.profiles where id = auth.uid();
+
+  -- a rate scheduled for exactly this date is replaced by the new one
+  delete from public.employee_trade_rate
+   where employee_id = p_employee_id
+     and trade_id = p_trade_id
+     and effective_from = v_eff;
+
+  -- a strictly future-scheduled rate caps the new period (it wins from its date)
+  select min(effective_from) - 1 into v_cap
+    from public.employee_trade_rate
+   where employee_id = p_employee_id
+     and trade_id = p_trade_id
+     and effective_from > v_eff;
+
+  -- close the currently open period the day before the new effective date
+  update public.employee_trade_rate
+     set effective_to = v_eff - 1
+   where employee_id = p_employee_id
+     and trade_id = p_trade_id
+     and effective_from < v_eff
+     and (effective_to is null or effective_to >= v_eff);
+
+  insert into public.employee_trade_rate (
+    employee_id, trade_id, hourly_rate, effective_from, effective_to, created_by
+  ) values (
+    p_employee_id, p_trade_id, round(p_hourly_rate, 2), v_eff, v_cap, auth.uid()
+  );
+
+  insert into public.payroll_audit_log (period_id, action, actor_id, actor_name, details)
+  values (null, 'custom_rate', auth.uid(), v_actor,
+          'Custom rate ' || round(p_hourly_rate, 2) || ' AED/h for '
+          || (select full_name from public.employee where id = p_employee_id)
+          || ' — ' || (select name from public.trades where id = p_trade_id)
+          || ' effective ' || v_eff
+          || case when v_cap is not null then ' (until ' || v_cap || ')' else '' end);
+end; $$;
+
+-- ---------------------------------------------------------------------------
+-- 5. delete_employee_trade_rate — remove the card.
+--    Future-scheduled periods are deleted outright; a period already in
+--    force is end-dated yesterday — historical payroll keeps its price and
+--    the employee rejoins the GLOBAL rate grid from today.
+-- ---------------------------------------------------------------------------
+create or replace function public.delete_employee_trade_rate(
+  p_employee_id uuid, p_trade_id uuid
+) returns void language plpgsql volatile
+security definer set search_path = public
+as $$
+declare
+  v_actor text;
+begin
+  if not public.has_menu_permission('trade_management') then
+    raise exception 'Access denied';
+  end if;
+
+  select coalesce(name, email) into v_actor from public.profiles where id = auth.uid();
+
+  delete from public.employee_trade_rate
+   where employee_id = p_employee_id
+     and trade_id = p_trade_id
+     and effective_from >= current_date;
+
+  update public.employee_trade_rate
+     set effective_to = current_date - 1
+   where employee_id = p_employee_id
+     and trade_id = p_trade_id
+     and effective_from < current_date
+     and effective_to is null;
+
+  insert into public.payroll_audit_log (period_id, action, actor_id, actor_name, details)
+  values (null, 'custom_rate', auth.uid(), v_actor,
+          'Custom rate removed for '
+          || (select full_name from public.employee where id = p_employee_id)
+          || ' — ' || (select name from public.trades where id = p_trade_id)
+          || ' (global rate grid applies from today; past payroll keeps its price)');
+end; $$;
+
+-- realtime stream for the Custom Rates tab (own-write notifications also fire)
+do $$
+begin
+  alter publication supabase_realtime add table public.employee_trade_rate;
+exception
+  when duplicate_object then null; -- already in publication
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- 11. grants (same blanket pattern as the base schema)

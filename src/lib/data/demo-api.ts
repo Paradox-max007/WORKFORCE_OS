@@ -25,6 +25,8 @@ import {
   type EmployeeSalaryAssignment,
   type EmployeeVM,
   type EmployeeWorkingHoursReport,
+  type EmployeeTradeRate,
+  type EmployeeTradeRateInput,
   type ExperienceTier,
   type Fine,
   type FineVM,
@@ -3333,6 +3335,113 @@ export const demoApi = {
       });
     });
     saveAndEmit(['trade_rate_history', 'payroll_period', 'payroll_employee']);
+  },
+
+  // ---- CUSTOM RATES (Trade / Ded Management → Custom Rates tab, 20270104) ---
+  /** Active custom rate overrides: in force today (open or capped by a
+   *  future-scheduled change) plus future-scheduled ones. When an employee id
+   *  is given only theirs are returned. Trade names resolved here; employee
+   *  names are resolved by the caller (permission-scoped). */
+  async listEmployeeTradeRates(employeeId?: string | null): Promise<EmployeeTradeRate[]> {
+    const today = localTodayYMD();
+    return db.employeeTradeRates
+      .filter((r) => (r.effective_to == null || r.effective_to >= today)
+        && (employeeId == null || r.employee_id === employeeId))
+      .map((r) => ({
+        id: r.id,
+        employee_id: r.employee_id,
+        trade_id: r.trade_id,
+        trade_name: db.trades.find((t) => t.id === r.trade_id)?.name ?? 'Unknown trade',
+        hourly_rate: r.hourly_rate,
+        effective_from: r.effective_from,
+        effective_to: r.effective_to,
+        created_at: r.created_at,
+      }));
+  },
+
+  /** Add a custom rate card / change the rate (closes the previous period,
+   *  exactly like saveTradeRates — historical payroll keeps its price). */
+  async upsertEmployeeTradeRate(input: EmployeeTradeRateInput): Promise<void> {
+    const emp = db.employees.find((e) => e.id === input.employee_id && e.status !== 'deleted');
+    if (!emp) throw new Error('Employee not found');
+    const trade = db.trades.find((t) => t.id === input.trade_id);
+    if (!trade) throw new Error('Trade not found');
+    if (!Number.isFinite(input.hourly_rate) || input.hourly_rate < 0) {
+      throw new Error('Hourly rate must be 0 or more');
+    }
+    const eff = input.effective_from || localTodayYMD();
+    const me = currentProfile();
+    if (eff < localTodayYMD() && me?.role !== 'super_admin') {
+      throw new Error('Only super admins can backdate custom rate changes');
+    }
+
+    // a rate scheduled for exactly this date replaces the old one
+    db.employeeTradeRates = db.employeeTradeRates.filter(
+      (r) => !(r.employee_id === input.employee_id && r.trade_id === input.trade_id
+        && r.effective_from === eff),
+    );
+    // a strictly future-scheduled rate caps the new period (it wins from its date)
+    const cap = db.employeeTradeRates
+      .filter((r) => r.employee_id === input.employee_id && r.trade_id === input.trade_id
+        && r.effective_from > eff)
+      .map((r) => r.effective_from)
+      .sort()[0];
+    // close the currently open period the day before the new effective date
+    db.employeeTradeRates.forEach((r) => {
+      if (r.employee_id === input.employee_id && r.trade_id === input.trade_id
+        && r.effective_from < eff
+        && (r.effective_to == null || r.effective_to >= eff)) {
+        r.effective_to = addDaysStr(eff, -1);
+      }
+    });
+    db.employeeTradeRates.push({
+      id: uid(),
+      employee_id: input.employee_id,
+      trade_id: input.trade_id,
+      hourly_rate: round2(input.hourly_rate),
+      effective_from: eff,
+      effective_to: cap ? addDaysStr(cap, -1) : null,
+      created_by: me?.id ?? null,
+      created_at: nowISO(),
+    });
+    db.payrollAudit.push({
+      id: uid(), period_id: null, trade_id: input.trade_id, action: 'custom_rate',
+      actor_id: me?.id ?? null, actor_name: me?.name ?? null,
+      details: `Custom rate ${round2(input.hourly_rate)} AED/h for ${emp.full_name} — ${trade.name}`
+        + ` effective ${eff}`,
+      created_at: nowISO(),
+    });
+    // DRAFT salary sheets recalculate on their next view (same tables a trade
+    // rate change bumps)
+    saveAndEmit(['employee_trade_rate', 'payroll_period', 'payroll_employee']);
+  },
+
+  /** Remove a custom rate card — future periods are deleted outright, a
+   *  period already in force is end-dated yesterday: past payroll keeps its
+   *  price and the employee rejoins the GLOBAL grid from today. */
+  async deleteEmployeeTradeRate(employeeId: string, tradeId: string): Promise<void> {
+    const emp = db.employees.find((e) => e.id === employeeId);
+    const trade = db.trades.find((t) => t.id === tradeId);
+    const me = currentProfile();
+    const today = localTodayYMD();
+    db.employeeTradeRates = db.employeeTradeRates.filter(
+      (r) => !(r.employee_id === employeeId && r.trade_id === tradeId
+        && r.effective_from >= today),
+    );
+    db.employeeTradeRates.forEach((r) => {
+      if (r.employee_id === employeeId && r.trade_id === tradeId
+        && r.effective_from < today && r.effective_to == null) {
+        r.effective_to = addDaysStr(today, -1);
+      }
+    });
+    db.payrollAudit.push({
+      id: uid(), period_id: null, trade_id: tradeId, action: 'custom_rate',
+      actor_id: me?.id ?? null, actor_name: me?.name ?? null,
+      details: `Custom rate removed for ${emp?.full_name ?? 'employee'} — ${trade?.name ?? 'trade'}`
+        + ' (global rate grid applies from today; past payroll keeps its price)',
+      created_at: nowISO(),
+    });
+    saveAndEmit(['employee_trade_rate', 'payroll_period', 'payroll_employee']);
   },
 
   async getEmployeeSalaryEligibility(employeeId: string, asOfDate?: string): Promise<SalaryEligibility> {

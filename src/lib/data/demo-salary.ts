@@ -122,6 +122,20 @@ export const rateOnDate = (
   return r ? r.hourly_rate : null;
 };
 
+/** CUSTOM (per-employee × trade) rate in force on a date — null when the
+ *  employee follows the global grid (mirrors employee_rate_on, 20270104). */
+export const customRateOnDate = (
+  database: DemoDB, employeeId: string, tradeId: string, date: string,
+): number | null => {
+  const r = [...database.employeeTradeRates]
+    .filter((x) => x.employee_id === employeeId
+      && x.trade_id === tradeId
+      && x.effective_from <= date
+      && (x.effective_to == null || x.effective_to >= date))
+    .sort((x, y) => (x.effective_from < y.effective_from ? 1 : -1))[0];
+  return r ? r.hourly_rate : null;
+};
+
 /** Current (today) rates for every trade — for the Trade Management list. */
 export const currentRatesOf = (database: DemoDB, tradeId: string): TradeRate[] => {
   const today = localTodayYMD();
@@ -196,9 +210,13 @@ export const calcEligibility = (
   const role = current?.salary_role ?? emp.salary_role ?? 'standard';
   const tradeName = tradeId ? database.trades.find((t) => t.id === tradeId)?.name ?? null : null;
   const qualifiedNow = qualificationDate != null && asOfDate >= qualificationDate;
-  const currentRate = tradeId
-    ? rateOnDate(database, tradeId, role, qualifiedNow ? 'qualified' : 'below_threshold', asOfDate)
-    : null;
+  // a CUSTOM per-employee rate (Custom Rates tab) wins over the grid cell
+  const customRate = tradeId ? customRateOnDate(database, employeeId, tradeId, asOfDate) : null;
+  const currentRate = customRate != null
+    ? customRate
+    : tradeId
+      ? rateOnDate(database, tradeId, role, qualifiedNow ? 'qualified' : 'below_threshold', asOfDate)
+      : null;
 
   return {
     employee_id: emp.id,
@@ -221,6 +239,7 @@ export const calcEligibility = (
     trade_name: tradeName,
     salary_role: role,
     current_rate: currentRate,
+    has_custom_rate: customRate != null,
   };
 };
 
@@ -329,6 +348,30 @@ export const calcEmployeePayroll = (
       ? database.sites.find((s) => s.id === siteId)?.name ?? 'No site'
       : 'No site';
 
+    // CUSTOM RATE (Custom Rates tab, 20270104) — a per-employee × trade flat
+    // override. It replaces the WHOLE role × tier grid for this employee on
+    // this trade: ONE line for all the day's hours (no tier split at the
+    // qualification boundary), flagged is_custom_rate for the teal UI.
+    const custom = customRateOnDate(database, employeeId, tradeId, a.date);
+    if (custom != null) {
+      const amount = round2(hours * custom);
+      gross = round2(gross + amount);
+      lines.push({
+        site_id: siteId,
+        site_name: siteName,
+        date: a.date,
+        trade_id: tradeId,
+        trade_name: tradeName,
+        salary_role: role,
+        experience_tier: dayQualified ? 'qualified' : 'below_threshold',
+        hours: round2(hours),
+        hourly_rate: custom,
+        gross_amount: amount,
+        is_custom_rate: true,
+      });
+      return;
+    }
+
     const segment = (tier: ExperienceTier, h: number): void => {
       if (h <= 0) return;
       const rate = rateOnDate(database, tradeId, role, tier, a.date);
@@ -350,6 +393,7 @@ export const calcEmployeePayroll = (
         hours: round2(h),
         hourly_rate: rate,
         gross_amount: amount,
+        is_custom_rate: false,
       });
     };
     segment('below_threshold', belowHours);
@@ -636,6 +680,7 @@ export const refreshPayrollEmployee = (
       hours: l.hours,
       hourly_rate: l.hourly_rate,
       gross_amount: l.gross_amount,
+      is_custom_rate: l.is_custom_rate ?? false,
     });
   });
 };
@@ -950,6 +995,7 @@ export const buildSalarySheet = (
           trade_id: l.trade_id, trade_name: l.trade_name_snapshot,
           salary_role: l.salary_role_snapshot, experience_tier: l.experience_tier,
           hours: l.hours, hourly_rate: l.hourly_rate, gross_amount: l.gross_amount,
+          is_custom_rate: l.is_custom_rate ?? false,
         }));
       rows.push({
         site_id: siteRow.site_id,
@@ -1024,6 +1070,7 @@ export const buildSalarySheet = (
           trade_id: l.trade_id, trade_name: l.trade_name_snapshot,
           salary_role: l.salary_role_snapshot, experience_tier: l.experience_tier,
           hours: l.hours, hourly_rate: l.hourly_rate, gross_amount: l.gross_amount,
+          is_custom_rate: l.is_custom_rate ?? false,
         }));
       idleRows.push({
         site_id: null,
@@ -1114,6 +1161,7 @@ export const buildSalarySheet = (
             trade_id: l.trade_id, trade_name: l.trade_name_snapshot,
             salary_role: l.salary_role_snapshot, experience_tier: l.experience_tier,
             hours: l.hours, hourly_rate: l.hourly_rate, gross_amount: l.gross_amount,
+            is_custom_rate: l.is_custom_rate ?? false,
           })),
       }))
       .sort((a, b) => b.gross_salary - a.gross_salary);

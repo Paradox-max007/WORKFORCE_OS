@@ -18,9 +18,29 @@ import type { IcpParsedRow, IcpTrackingRecord, IcpTrackingStatus } from '@/lib/t
 /** Notification start = actual expiry − 5 CALENDAR days (PRD §5.1, fixed). */
 export const ICP_ALERT_ADVANCE_DAYS = 5;
 
-/** Tracking statuses that STOP hourly reminders (PRD §7.1 — exact list). */
+/** Tracking statuses that STOP hourly reminders (PRD §7.1 — exact list).
+ *  id_printed (2027-01-05) joins the stop list: once the card is printed the
+ *  renewal is functionally done — only collection is left. */
 export const ICP_STATUS_STOPS_NOTIFICATIONS: IcpTrackingStatus[] = [
   'appointment_taken',
+  'id_printed',
+  'emirates_id_received',
+  'cancelled',
+];
+
+/** Terminal "process finished" statuses — completed_at is stamped and the
+ *  record leaves every Due / Pending bucket (the card is printed OR received). */
+export const ICP_COMPLETED_STATUSES: IcpTrackingStatus[] = [
+  'id_printed',
+  'emirates_id_received',
+];
+
+/** Statuses that are OUT of the Due / Pending workflow entirely: an
+ *  appointment is already booked, the card is printed / received, or the row
+ *  is cancelled. Only pending + on_hold rows stay "due". */
+export const ICP_OUT_OF_DUE_STATUSES: IcpTrackingStatus[] = [
+  'appointment_taken',
+  'id_printed',
   'emirates_id_received',
   'cancelled',
 ];
@@ -28,6 +48,7 @@ export const ICP_STATUS_STOPS_NOTIFICATIONS: IcpTrackingStatus[] = [
 export const ICP_TRACKING_STATUSES: { id: IcpTrackingStatus; label: string; chip: string }[] = [
   { id: 'pending', label: 'Pending', chip: 'border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400' },
   { id: 'appointment_taken', label: 'Appointment Taken', chip: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' },
+  { id: 'id_printed', label: 'ID Printed', chip: 'border-teal-500/30 bg-teal-500/15 text-teal-700 dark:text-teal-300' },
   { id: 'emirates_id_received', label: 'Emirates ID Received', chip: 'border-emerald-600/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' },
   { id: 'cancelled', label: 'Cancelled', chip: 'border-zinc-500/25 bg-zinc-500/10 text-zinc-500' },
   { id: 'on_hold', label: 'On Hold', chip: 'border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400' },
@@ -131,6 +152,7 @@ export interface IcpRowTone {
  *  15–30 days (light blue) → normal. Consistent across every sheet. */
 export function icpRowTone(r: Pick<IcpTrackingRecord, 'tracking_status' | 'actual_icp_expiry_date'>): IcpRowTone {
   if (r.tracking_status === 'emirates_id_received') return { cls: 'bg-emerald-500/[0.16]', label: 'Emirates ID received' };
+  if (r.tracking_status === 'id_printed') return { cls: 'bg-teal-500/[0.14]', label: 'ID printed — awaiting collection' };
   if (r.tracking_status === 'appointment_taken') return { cls: 'bg-emerald-500/[0.09]', label: 'Appointment booked' };
   if (r.tracking_status === 'cancelled') return { cls: 'bg-muted/50', label: 'Cancelled' };
   const days = icpDaysLeft(r.actual_icp_expiry_date);
@@ -147,7 +169,7 @@ export function icpRowTone(r: Pick<IcpTrackingRecord, 'tracking_status' | 'actua
  *  window · 2 approaching (≤30d) · 3 nearest future expiry first · 4 missing
  *  expiry dates · 5 resolved / parked records. Users override by sorting. */
 export function icpSortBucket(r: Pick<IcpTrackingRecord, 'tracking_status' | 'actual_icp_expiry_date'>): number {
-  if (r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return 5;
+  if (r.tracking_status === 'id_printed' || r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return 5;
   const days = icpDaysLeft(r.actual_icp_expiry_date);
   if (days === null) return 4;
   if (days < 0) return 0;
@@ -180,6 +202,21 @@ export function isIcpNotificationEligible(
 export function icpCycleKey(recordId: string, profileId: string, at: Date = new Date()): string {
   const hour = `${at.getFullYear()}${pad2(at.getMonth() + 1)}${pad2(at.getDate())}${pad2(at.getHours())}`;
   return `icp:${recordId}:${profileId}:${hour}`;
+}
+
+// ---------------------------------------------------------------------------
+// Optimistic-concurrency recovery (2027-01-05)
+// ---------------------------------------------------------------------------
+
+/** Fragment of the optimistic-concurrency error the data layers raise (both
+ *  the demo engine and the save_icp_record RPC use the same sentence). */
+export const ICP_CONCURRENCY_SNIPPET = 'changed by someone else';
+
+/** True when an error is the ICP "row was changed by someone else" conflict —
+ *  callers auto-recover by re-applying the user's edit on a freshly fetched
+ *  row instead of dead-ending the user with a reload demand. */
+export function isIcpConcurrencyError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes(ICP_CONCURRENCY_SNIPPET);
 }
 
 // ---------------------------------------------------------------------------

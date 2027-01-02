@@ -1748,7 +1748,9 @@ function seedDB(): DemoDB {
     mkIcp(emiratesFacilities, 'JOEL Mwangi', {
       unified_number: '89011709', nationality: 'UGANDA',
       actual_icp_expiry_date: dOffIcp(18), icp_status: 'ACTIVE',
-      tracking_status: 'pending',
+      // ID printed at ICP, card not collected yet — completed (out of Due /
+      // Pending) but not "received": demonstrates the 2027-01-05 workflow step
+      tracking_status: 'id_printed', completed_at: new Date(Date.now() - 1 * 86400000).toISOString(),
     }),
   ];
   db.icpImportBatches = [];

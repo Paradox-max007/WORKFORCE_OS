@@ -189,7 +189,7 @@ export function StatCard({
   label: string;
   value: number;
   icon: ReactNode;
-  tone?: 'brand' | 'emerald' | 'rose' | 'amber' | 'purple' | 'cyan';
+  tone?: 'brand' | 'emerald' | 'rose' | 'amber' | 'purple' | 'cyan' | 'teal';
   decimals?: number;
   onClick?: () => void;
   hint?: string;
@@ -201,6 +201,7 @@ export function StatCard({
     amber: 'text-amber-500 bg-amber-500/10',
     purple: 'text-purple-500 bg-purple-500/10',
     cyan: 'text-cyan-500 bg-cyan-500/10',
+    teal: 'text-teal-600 dark:text-teal-400 bg-teal-500/10',
   };
   return (
     <motion.button

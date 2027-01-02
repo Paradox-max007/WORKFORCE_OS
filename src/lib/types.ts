@@ -567,10 +567,14 @@ import type { PermissionKey } from './menus';
 // ============================================================================
 // ICP Expiry Tracking & Legal Documentation (20261218 PRD)
 // ============================================================================
-/** Where an ICP tracking row stands in the appointment workflow (PRD §6.1). */
+/** Where an ICP tracking row stands in the appointment workflow (PRD §6.1).
+ *  id_printed (2027-01-05): the ID card was printed at ICP but is not in hand
+ *  yet — it already completes the due/pending workflow (no more reminders),
+ *  while emirates_id_received stays the terminal "card in hand" state. */
 export type IcpTrackingStatus =
   | 'pending'
   | 'appointment_taken'
+  | 'id_printed'
   | 'emirates_id_received'
   | 'cancelled'
   | 'on_hold';
@@ -618,7 +622,7 @@ export interface IcpTrackingRecord {
   /** ALWAYS ILOE + WHI + ICP fee + FINES — computed by the data layer
    *  (null when all four components are empty), never a manual entry */
   total_expenses: number | null;
-  /** stamped when Emirates ID Received */
+  /** stamped when the process completes — ID card printed or received */
   completed_at: string | null;
   created_by_name: string | null;
   created_at: string;

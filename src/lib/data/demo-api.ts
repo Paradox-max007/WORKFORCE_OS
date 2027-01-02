@@ -2613,7 +2613,7 @@ export const demoApi = {
     if (!company) throw new Error('Company not found');
     const name = (input.employee_name ?? '').trim();
     if (!name) throw new Error('Worker name is required');
-    const STATUSES = ['pending', 'appointment_taken', 'emirates_id_received', 'cancelled', 'on_hold'];
+    const STATUSES = ['pending', 'appointment_taken', 'id_printed', 'emirates_id_received', 'cancelled', 'on_hold'];
     if (!STATUSES.includes(input.tracking_status)) throw new Error('Invalid tracking status');
     if (input.tracking_status === 'appointment_taken' && !input.appointment_date) {
       throw new Error('Appointment date is required when the status is Appointment Taken');
@@ -2769,15 +2769,18 @@ export const demoApi = {
       });
       rec.appointment_booked_at = null;
     }
-    // completion stamping (kept once set; cleared when the status leaves it)
-    if (rec.tracking_status === 'emirates_id_received') {
+    // completion stamping — the process is finished when the ID card is
+    // PRINTED or RECEIVED (kept once set; cleared when the status leaves them)
+    if (rec.tracking_status === 'id_printed' || rec.tracking_status === 'emirates_id_received') {
       if (!rec.completed_at) rec.completed_at = now;
       if (prevStatus === 'appointment_taken') {
         db.icpAppointments.push({
           id: uid(), record_id: rec.id, appointment_date: rec.appointment_date ?? now.slice(0, 10),
           booked_at: now, booked_by: byId, previous_appointment_date: prevDate,
           status: 'completed', cancellation_reason: null,
-          notes: 'Emirates ID received — process finished',
+          notes: rec.tracking_status === 'id_printed'
+            ? 'ID card printed — process finished'
+            : 'Emirates ID received — process finished',
         });
       }
     } else {

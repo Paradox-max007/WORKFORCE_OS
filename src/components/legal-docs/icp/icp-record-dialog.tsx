@@ -31,9 +31,9 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmployeeCombobox } from '@/components/shared/employee-combobox';
 import { dataApi } from '@/lib/data';
-import { icpTotal, ICP_TRACKING_STATUSES } from '@/lib/icp';
+import { icpTotal, ICP_TRACKING_STATUSES, isIcpConcurrencyError } from '@/lib/icp';
 import type {
-  Branch, Company, EmployeeVM, IcpTrackingRecord, IcpTrackingStatus,
+  Branch, Company, EmployeeVM, IcpRecordInput, IcpTrackingRecord, IcpTrackingStatus,
 } from '@/lib/types';
 import { useWorkerDocs, WorkerDocsSection, WorkerDocPreview } from './worker-docs';
 
@@ -133,31 +133,77 @@ export function IcpRecordDialog({
       return;
     }
     setSaving(true);
-    try {
-      const saved = await dataApi.saveIcpRecord({
+    /** the full save payload from the form, stamped with the concurrency
+     *  token of the given base row (the editing base, or the fresh row during
+     *  a conflict merge). total_expenses is NOT sent — the data layer
+     *  computes ILOE + WHI + ICP fee + FINES on every save. */
+    const payload = (base: IcpTrackingRecord | null): IcpRecordInput => ({
+      id: record?.id,
+      company_id: form.company_id,
+      employee_id: form.employee_id,
+      employee_name: form.employee_name,
+      arabic_name: form.arabic_name || null,
+      unified_number: form.unified_number,
+      profession: form.profession || null,
+      nationality: form.nationality || null,
+      actual_icp_expiry_date: form.actual_icp_expiry_date || null,
+      icp_status: form.icp_status || null,
+      branch_id: form.branch_id === 'none' ? null : form.branch_id,
+      class: form.class || null,
+      tracking_status: form.tracking_status,
+      appointment_date: form.appointment_date || null,
+      iloe: feeValue(form.iloe),
+      whi: feeValue(form.whi),
+      icp_fee: feeValue(form.icp_fee),
+      fines: feeValue(form.fines),
+      icp_id: form.icp_id || null,
+      expected_updated_at: base?.updated_at ?? null,
+    });
+    /** conflict merge (2027-01-05): re-apply ONLY the fields the user changed
+     *  (relative to the base this form opened with) on top of the freshest
+     *  saved row — another window's / user's changes to other fields survive
+     *  instead of dead-ending the save. */
+    const mergedPayload = (fresh: IcpTrackingRecord): IcpRecordInput => {
+      const norm = (v: unknown): string => (v == null ? '' : String(v));
+      const touched = (formVal: string | null, baseVal: unknown): boolean => norm(formVal) !== norm(baseVal);
+      return {
         id: record?.id,
-        company_id: form.company_id,
-        employee_id: form.employee_id,
-        employee_name: form.employee_name,
-        arabic_name: form.arabic_name || null,
-        unified_number: form.unified_number,
-        profession: form.profession || null,
-        nationality: form.nationality || null,
-        actual_icp_expiry_date: form.actual_icp_expiry_date || null,
-        icp_status: form.icp_status || null,
-        branch_id: form.branch_id === 'none' ? null : form.branch_id,
-        class: form.class || null,
-        tracking_status: form.tracking_status,
-        appointment_date: form.appointment_date || null,
-        iloe: form.iloe === '' ? null : Number(form.iloe),
-        whi: form.whi === '' ? null : Number(form.whi),
-        icp_fee: form.icp_fee === '' ? null : Number(form.icp_fee),
-        fines: form.fines === '' ? null : Number(form.fines),
-        icp_id: form.icp_id || null,
-        // total_expenses is NOT sent — the data layer computes
-        // ILOE + WHI + ICP fee + FINES on every save
-        expected_updated_at: record?.updated_at ?? null,
-      });
+        company_id: touched(form.company_id, record?.company_id) ? form.company_id : fresh.company_id,
+        employee_id: touched(form.employee_id, record?.employee_id) ? form.employee_id : fresh.employee_id,
+        employee_name: touched(form.employee_name, record?.employee_name) ? form.employee_name : fresh.employee_name,
+        arabic_name: touched(form.arabic_name, record?.arabic_name) ? (form.arabic_name || null) : fresh.arabic_name,
+        unified_number: touched(form.unified_number, record?.unified_number) ? form.unified_number : fresh.unified_number,
+        profession: touched(form.profession, record?.profession) ? (form.profession || null) : fresh.profession,
+        nationality: touched(form.nationality, record?.nationality) ? (form.nationality || null) : fresh.nationality,
+        actual_icp_expiry_date: touched(form.actual_icp_expiry_date, record?.actual_icp_expiry_date) ? (form.actual_icp_expiry_date || null) : fresh.actual_icp_expiry_date,
+        icp_status: touched(form.icp_status, record?.icp_status) ? (form.icp_status || null) : fresh.icp_status,
+        branch_id: touched(form.branch_id, record?.branch_id ?? 'none') ? (form.branch_id === 'none' ? null : form.branch_id) : fresh.branch_id,
+        class: touched(form.class, record?.class) ? (form.class || null) : fresh.class,
+        tracking_status: touched(form.tracking_status, record?.tracking_status) ? form.tracking_status : fresh.tracking_status,
+        appointment_date: touched(form.appointment_date, record?.appointment_date) ? (form.appointment_date || null) : fresh.appointment_date,
+        iloe: touched(form.iloe, record?.iloe) ? feeValue(form.iloe) : fresh.iloe,
+        whi: touched(form.whi, record?.whi) ? feeValue(form.whi) : fresh.whi,
+        icp_fee: touched(form.icp_fee, record?.icp_fee) ? feeValue(form.icp_fee) : fresh.icp_fee,
+        fines: touched(form.fines, record?.fines) ? feeValue(form.fines) : fresh.fines,
+        icp_id: touched(form.icp_id, record?.icp_id) ? (form.icp_id || null) : fresh.icp_id,
+        expected_updated_at: fresh.updated_at,
+      };
+    };
+    try {
+      let saved: IcpTrackingRecord;
+      try {
+        saved = await dataApi.saveIcpRecord(payload(record ?? null));
+      } catch (err) {
+        if (!record || !isIcpConcurrencyError(err)) throw err;
+        // the row changed elsewhere while this dialog was open — one-shot
+        // merge: the user's edits go on top of the freshest saved row
+        const fresh = (await dataApi.listIcpRecords().catch(() => null))?.find((x) => x.id === record.id);
+        if (!fresh) throw err;
+        saved = await dataApi.saveIcpRecord(mergedPayload(fresh));
+        toast.info('Merged with the latest saved version', {
+          description: 'The row changed elsewhere meanwhile; your edits were applied on top of it.',
+        });
+      }
       const cname = companies.find((c) => c.id === form.company_id)?.name ?? 'the company';
       toast.success(record ? 'Record updated' : 'Record added', {
         description: `${form.employee_name.trim()} — ${cname} sheet.`,

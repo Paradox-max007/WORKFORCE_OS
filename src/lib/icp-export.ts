@@ -76,6 +76,7 @@ export async function exportIcpExcel(rows: IcpTrackingRecord[], sheetLabel: stri
 /** PRD §5.4 colour coding mapped to printable RGB fills (lightened). */
 const toneFill = (r: IcpTrackingRecord): [number, number, number] | null => {
   if (r.tracking_status === 'emirates_id_received') return [214, 240, 222];
+  if (r.tracking_status === 'id_printed') return [214, 242, 238];
   if (r.tracking_status === 'appointment_taken') return [230, 244, 234];
   if (r.tracking_status === 'cancelled') return [238, 238, 240];
   if (!r.actual_icp_expiry_date) return [238, 238, 240];

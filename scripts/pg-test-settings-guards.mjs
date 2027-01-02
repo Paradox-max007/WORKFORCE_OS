@@ -57,7 +57,11 @@ const db = new Client({
 await db.connect();
 
 const file = (p) => readFileSync(p, 'utf8');
-const gitShow = (p) => execSync(`git show HEAD:${p}`, { cwd: '/home/z/my-project' }).toString();
+// the PRE-FIX versions of 20261231 / 20270102b (what the user actually ran on
+// their hosted DB). d62ee2b later hardened BOTH files in place, so HEAD no
+// longer carries the original bodies — the repro pins each file to the last
+// commit that still had the pre-fix body.
+const gitShow = (p, ref) => execSync(`git show ${ref}:${p}`, { cwd: '/home/z/my-project' }).toString();
 
 // ---------------------------------------------------------------------------
 // 1. Supabase stubs + base schema
@@ -116,10 +120,11 @@ const { rows: colsBefore } = await db.query(
 check('uniform_renewal_months is GONE (user state)', colsBefore[0].n === 0);
 
 log('\n[3] apply the ORIGINAL 20261231 + 20270102b (what the user already ran)');
-// pre-fix versions straight from git HEAD
-await db.query(gitShow('supabase/migrations/20261231_camp_rent_notifications.sql'));
+// pre-fix versions straight from the commits that still carried them
+// (d62ee2b later hardened both files in place, so HEAD is no longer pre-fix)
+await db.query(gitShow('supabase/migrations/20261231_camp_rent_notifications.sql', '1b896a9'));
 log('  original 20261231 applied');
-await db.query(gitShow('supabase/migrations/20270102b_salary_qualification_settings.sql'));
+await db.query(gitShow('supabase/migrations/20270102b_salary_qualification_settings.sql', 'b0c3842'));
 log('  original 20270102b applied');
 check('both migrations applied without error (plpgsql defers column checks)', true);
 

@@ -35,8 +35,8 @@
 
 import {
   CalendarClock, CheckCircle2, Clock, Columns3, Download, Eye, FileSpreadsheet,
-  FilePlus2, History, Languages, Layers, Loader2, Pencil, Plus, Search, Sheet,
-  TriangleAlert, Trash2, X,
+  FilePlus2, History, Languages, Layers, Loader2, Pencil, Plus, PrinterCheck,
+  Search, Sheet, TriangleAlert, Trash2, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -63,7 +63,8 @@ import { EmptyState, SkeletonRows, StatCard } from '@/components/shared/primitiv
 import { dataApi, isDemoMode } from '@/lib/data';
 import { exportIcpExcel, exportIcpPdf } from '@/lib/icp-export';
 import {
-  cleanIcpNationality, ICP_TRACKING_STATUSES, icpDaysLeft, icpRowTone, icpSortBucket, icpTotal,
+  cleanIcpNationality, ICP_OUT_OF_DUE_STATUSES, ICP_COMPLETED_STATUSES, ICP_TRACKING_STATUSES,
+  icpDaysLeft, icpRowTone, icpSortBucket, icpTotal, isIcpConcurrencyError,
 } from '@/lib/icp';
 import { fmtDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -277,31 +278,41 @@ export function IcpTrackerPage() {
   );
 
   const stats = useMemo(() => {
-    const unresolved = sheetRecords.filter((r) => r.tracking_status !== 'emirates_id_received' && r.tracking_status !== 'cancelled');
+    // Due = still pending or on hold — a row with an appointment already
+    // booked, an ID printed / received, or cancelled is OUT of the due
+    // workflow entirely (2027-01-05)
+    const due = sheetRecords.filter((r) => !ICP_OUT_OF_DUE_STATUSES.includes(r.tracking_status));
     return {
       total: sheetRecords.length,
-      expiring: unresolved.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d >= 0 && d <= 5; }).length,
+      expiring: due.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d >= 0 && d <= 5; }).length,
       pending: sheetRecords.filter((r) => r.tracking_status === 'pending').length,
       appointment: sheetRecords.filter((r) => r.tracking_status === 'appointment_taken').length,
+      idPrinted: sheetRecords.filter((r) => r.tracking_status === 'id_printed').length,
       received: sheetRecords.filter((r) => r.tracking_status === 'emirates_id_received').length,
-      expired: unresolved.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d < 0; }).length,
+      expired: due.filter((r) => { const d = icpDaysLeft(r.actual_icp_expiry_date); return d !== null && d < 0; }).length,
     };
   }, [sheetRecords]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = sheetRecords.filter((r) => {
+      // Due views (Expiring Soon / Expired) count only pending + on-hold rows —
+      // an appointment already booked, an ID printed / received or a
+      // cancelled row is out of the due workflow (2027-01-05)
       if (view === 'expiring') {
-        if (r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return false;
+        if (ICP_OUT_OF_DUE_STATUSES.includes(r.tracking_status)) return false;
         const d = icpDaysLeft(r.actual_icp_expiry_date);
         if (d === null || d < 0 || d > 5) return false;
       } else if (view === 'expired') {
-        if (r.tracking_status === 'emirates_id_received' || r.tracking_status === 'cancelled') return false;
+        if (ICP_OUT_OF_DUE_STATUSES.includes(r.tracking_status)) return false;
         const d = icpDaysLeft(r.actual_icp_expiry_date);
         if (d === null || d >= 0) return false;
+      } else if (view === 'completed') {
+        // completed = ID card printed OR received (card in hand)
+        if (!ICP_COMPLETED_STATUSES.includes(r.tracking_status)) return false;
       } else if (view !== 'all') {
         const map: Record<string, IcpTrackingStatus> = {
-          pending: 'pending', appointment: 'appointment_taken', completed: 'emirates_id_received',
+          pending: 'pending', appointment: 'appointment_taken',
         };
         if (r.tracking_status !== map[view]) return false;
       }
@@ -394,15 +405,47 @@ export function IcpTrackerPage() {
   }, []);
 
   /** persist a field patch WITHOUT touching the undo stack (used by both the
-   *  live edits and the undo/redo replayer). One atomic save per record. */
+   *  live edits and the undo/redo replayer). One atomic save per record.
+   *
+   *  2027-01-05 — two additions that kill the "row was changed by someone
+   *  else" dead end:
+   *   1. the SAVED row returned by the data layer is applied to the local
+   *      records state IMMEDIATELY — the next cell edit on the same row
+   *      (Excel-style Tab / Enter chains) always sees the fresh
+   *      expected_updated_at, no matter when the realtime refetch lands;
+   *   2. if a conflict still slips through (another window / user edited
+   *      first), the edit is automatically RE-APPLIED on a freshly fetched
+   *      row — a one-shot merge that keeps their changes to OTHER fields and
+   *      never blocks the typist. */
   const saveFields = async (r: IcpTrackingRecord, patch: Record<string, unknown>): Promise<boolean> => {
     setSavingCell(true);
+    const applySaved = (saved: IcpTrackingRecord) => {
+      setRecords((prev) => (prev ? prev.map((x) => (x.id === saved.id ? saved : x)) : prev));
+    };
     try {
-      await dataApi.saveIcpRecord(buildInput(r, patch));
+      applySaved(await dataApi.saveIcpRecord(buildInput(r, patch)));
       return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not save the change');
-      return false;
+      if (!isIcpConcurrencyError(err)) {
+        toast.error(err instanceof Error ? err.message : 'Could not save the change');
+        return false;
+      }
+      // auto-recover: merge the same patch onto the freshest server row
+      const fresh = (await dataApi.listIcpRecords().catch(() => null))?.find((x) => x.id === r.id) ?? null;
+      if (!fresh) {
+        toast.error('This record was deleted while you were editing');
+        return false;
+      }
+      try {
+        applySaved(await dataApi.saveIcpRecord(buildInput(fresh, patch)));
+        toast.info('Merged with the latest saved version', {
+          description: `${r.employee_name} — the row changed elsewhere meanwhile; your edit was applied on top of it.`,
+        });
+        return true;
+      } catch (err2) {
+        toast.error(err2 instanceof Error ? err2.message : 'Could not save the change');
+        return false;
+      }
     } finally {
       setSavingCell(false);
     }
@@ -727,13 +770,14 @@ export function IcpTrackerPage() {
   return (
     <div className="space-y-5">
       {/* ---- dashboard cards (live values, current sheet scope) ---- */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
         <StatCard label="Total Records" value={stats.total} icon={<Layers size={18} />} tone="brand" hint={sheetLabel} />
-        <StatCard label="Expiring Soon (≤5d)" value={stats.expiring} icon={<TriangleAlert size={18} />} tone="rose" hint="Inside the alert window" />
+        <StatCard label="Expiring Soon (≤5d)" value={stats.expiring} icon={<TriangleAlert size={18} />} tone="rose" hint="Due & inside the alert window" />
         <StatCard label="Appointments Pending" value={stats.pending} icon={<Clock size={18} />} tone="amber" hint="Still waiting to book" />
-        <StatCard label="Appointment Taken" value={stats.appointment} icon={<CalendarClock size={18} />} tone="cyan" hint="Reminders stopped" />
+        <StatCard label="Appointment Taken" value={stats.appointment} icon={<CalendarClock size={18} />} tone="cyan" hint="Out of due — reminders stopped" />
+        <StatCard label="ID Printed" value={stats.idPrinted} icon={<PrinterCheck size={18} />} tone="teal" hint="Awaiting collection" />
         <StatCard label="Emirates ID Received" value={stats.received} icon={<CheckCircle2 size={18} />} tone="emerald" hint="Process finished" />
-        <StatCard label="Expired / Overdue" value={stats.expired} icon={<TriangleAlert size={18} />} tone="rose" hint="Unresolved past expiry" />
+        <StatCard label="Expired / Overdue" value={stats.expired} icon={<TriangleAlert size={18} />} tone="rose" hint="Due & past expiry" />
       </div>
 
       {/* ---- view tabs + Arabic name toggle + search + actions ----
@@ -1063,6 +1107,7 @@ export function IcpTrackerPage() {
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-amber-400/[0.14]" /> 6–14 days</span>
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-sky-400/[0.13]" /> 15–30 days</span>
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-emerald-500/[0.09]" /> Appointment booked</span>
+        <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-teal-500/[0.14]" /> ID printed</span>
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-emerald-500/[0.16]" /> Emirates ID received</span>
         <span className="flex items-center gap-1.5"><span className="size-3 rounded-sm bg-muted/40" /> No expiry date</span>
         <span className="ml-auto hidden items-center gap-1.5 md:flex">

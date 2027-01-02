@@ -1758,13 +1758,6 @@ export function AttendancePage() {
       <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ease: EASE }}>
           <h1 className="text-xl font-semibold tracking-tight md:text-2xl">Attendance</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Sitewise Excel-style marking — type custom hours per day, <span className="font-semibold text-rose-500">A</span> for absent, or any free-text marker (only <span className="font-semibold text-rose-500">A</span> counts as absent).
-            Bulk-fill a whole day in one go via <span className="font-semibold text-foreground">Bulk Day</span> (defaults to 10h).
-            <span className="font-semibold text-foreground"> Send Link</span> shares the site's DAILY ATTENDANCE paper on WhatsApp — the supervisor signs each employee Present / Absent at the signature column (no login) and the link locks once submitted. Marks land in this same sheet instantly.
-            Employees moved mid-month appear under both sites — bottom of the crew, faded, moved days merged — so they stay markable at each site
-            (a day already marked before the move keeps its original site).
-          </p>
         </motion.div>
         <div className="flex flex-wrap items-center gap-2">
           <Tabs value={view} onValueChange={(v) => setView(v as 'sheet' | 'calendar')}>

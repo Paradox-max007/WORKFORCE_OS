@@ -37,17 +37,7 @@ export function LegalDocsPage() {
 
   return (
     <div className="w-full space-y-6">
-      {isNoc ? (
-        <PageHeader
-          title="NOC"
-          description="No Objection Certificate system — templates, company branding, guided creation with live A4 preview, immutable finalisation and dual-mode PDF output."
-        />
-      ) : (
-        <PageHeader
-          title="ICP Expiry"
-          description="Per-company ICP expiry management — bulk paste imports, the 5-calendar-day advance alert, the appointment workflow, Excel / PDF exports and the per-worker document vault."
-        />
-      )}
+      <PageHeader title={isNoc ? 'NOC' : 'ICP Expiry'} />
 
       {/* ---- ICP Expiry section (20261218 PRD) — original functionality intact.
               Stays mounted (hidden) while the NOC menu is open so the sheet

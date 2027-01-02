@@ -81,6 +81,11 @@ export interface Camp {
 
 export interface CampWithCount extends Camp {
   employee_count: number;
+  /** distinct occupied room numbers (non-blank employee.camp_room) among the
+   *  camp's roster residents — shown on the Camps page card next to the
+   *  resident count; block numbers are NOT counted (rooms are unique within
+   *  a camp, blocks group rooms). */
+  room_count: number;
 }
 
 /** 'cancelled' = removed from the roster via an approved Cancellation

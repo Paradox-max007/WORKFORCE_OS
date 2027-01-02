@@ -22,7 +22,7 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeft, ArrowLeftRight, Banknote, BedDouble, CalendarClock, Eye, Loader2, MapPin,
+  ArrowLeft, ArrowLeftRight, Banknote, BedDouble, CalendarClock, DoorOpen, Eye, Loader2, MapPin,
   Pencil, Plus, Power, PowerOff, Search, Tent, Trash2, TriangleAlert, UserMinus, Users, X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
@@ -697,6 +697,15 @@ function CampCard({
           <Badge variant="secondary" className="gap-1 border-brand/25 bg-brand/10 text-brand">
             <Users size={11} />
             {camp.employee_count} {camp.employee_count === 1 ? 'resident' : 'residents'}
+          </Badge>
+          {/* distinct occupied room numbers among this camp's residents */}
+          <Badge
+            variant="secondary"
+            className="gap-1 border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+            title="Distinct room numbers currently occupied in this camp"
+          >
+            <DoorOpen size={11} />
+            {camp.room_count} {camp.room_count === 1 ? 'room' : 'rooms'}
           </Badge>
           {!camp.is_active && (
             <Badge variant="secondary" className="border-zinc-500/25 bg-zinc-500/10 text-zinc-400">

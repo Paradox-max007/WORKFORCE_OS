@@ -340,7 +340,7 @@ export function EmployeePage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {statusFilter === 'cancelled'
               ? <>Employee archive — cancelled or deleted staff; every record kept in the database and restorable</>
-              : <>{filtered.length} employee{filtered.length !== 1 ? 's' : ''} · full HR profiles, documents and ratings</>}
+              : <>{filtered.length} employee{filtered.length !== 1 ? 's' : ''}</>}
           </p>
         </motion.div>
         <div className="flex flex-wrap items-center gap-2">

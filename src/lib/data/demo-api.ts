@@ -1006,10 +1006,14 @@ export const demoApi = {
 
   // ---- camps (accommodation) ------------------------------------------------
   async listCamps(): Promise<CampWithCount[]> {
-    return db.camps.map((c) => ({
-      ...c,
-      employee_count: db.employees.filter((e) => e.camp_id === c.id && isRosterEmployee(e)).length,
-    }));
+    return db.camps.map((c) => {
+      const residents = db.employees.filter((e) => e.camp_id === c.id && isRosterEmployee(e));
+      // distinct non-blank room numbers (same roster filter as employee_count)
+      const rooms = new Set(
+        residents.map((e) => (e.camp_room ?? '').trim()).filter((r) => r !== ''),
+      );
+      return { ...c, employee_count: residents.length, room_count: rooms.size };
+    });
   },
 
   async createCamp(

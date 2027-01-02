@@ -643,17 +643,27 @@ export const prodApi = {
   async listCamps(): Promise<CampWithCount[]> {
     const [campsRes, empRes] = await Promise.all([
       sb().from('camp').select('*').order('created_at'),
-      sb().from('employee').select('camp_id').neq('status', 'deleted'),
+      sb().from('employee').select('camp_id, camp_room').neq('status', 'deleted'),
     ]);
     assertOk(campsRes.error);
     assertOk(empRes.error);
     const counts = new Map<string, number>();
-    ((empRes.data ?? []) as { camp_id: string | null }[]).forEach((r) => {
-      if (r.camp_id) counts.set(r.camp_id, (counts.get(r.camp_id) ?? 0) + 1);
+    // distinct non-blank room numbers per camp (same filter as employee_count)
+    const rooms = new Map<string, Set<string>>();
+    ((empRes.data ?? []) as { camp_id: string | null; camp_room: string | null }[]).forEach((r) => {
+      if (!r.camp_id) return;
+      counts.set(r.camp_id, (counts.get(r.camp_id) ?? 0) + 1);
+      const room = (r.camp_room ?? '').trim();
+      if (room !== '') {
+        const set = rooms.get(r.camp_id);
+        if (set) set.add(room);
+        else rooms.set(r.camp_id, new Set([room]));
+      }
     });
     return ((campsRes.data ?? []) as Camp[]).map((c) => ({
       ...c,
       employee_count: counts.get(c.id) ?? 0,
+      room_count: rooms.get(c.id)?.size ?? 0,
     }));
   },
 
